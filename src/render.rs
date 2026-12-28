@@ -728,7 +728,7 @@ fn control(canvas: &mut Canvas, view: &PanelView, action: Action, area: Area, ho
         }
         Action::Quit => {
             let ink = paint(if hot { RED } else { MUTED }, 1.0);
-            canvas.text("Quit Usage Orb", Weight::Regular, 12.5, left + 8.0, cy + 4.5, Align::Left, &ink);
+            canvas.text("Quit ITANA", Weight::Regular, 12.5, left + 8.0, cy + 4.5, Align::Left, &ink);
         }
     }
 }

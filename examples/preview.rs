@@ -1,11 +1,11 @@
 //! Draws the widget to PNG files: `cargo run --example preview -- out`. With `icon` as a
 //! second argument it also writes `assets/icon.ico`.
 
+use itana::config::{Mode, Side};
+use itana::quota::{Meter, Problem, ServiceState};
+use itana::render::{self, Fonts, OrbFrame, Page, PanelView, Rows};
+use itana::stats::{GpuUse, Sample, Sampler};
 use tiny_skia::Pixmap;
-use usage_orb::config::{Mode, Side};
-use usage_orb::quota::{Meter, Problem, ServiceState};
-use usage_orb::render::{self, Fonts, OrbFrame, Page, PanelView, Rows};
-use usage_orb::stats::{GpuUse, Sample, Sampler};
 
 fn main() {
     let mut sampler = Sampler::default();

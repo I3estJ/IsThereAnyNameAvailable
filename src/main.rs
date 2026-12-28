@@ -11,8 +11,8 @@ fn main() {
 
 /// Prints a few readings and both quotas without opening the widget.
 fn check() {
-    let mut sampler = usage_orb::stats::Sampler::default();
-    println!("{}", usage_orb::stats::cpu_name());
+    let mut sampler = itana::stats::Sampler::default();
+    println!("{}", itana::stats::cpu_name());
     for _ in 0..5 {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let sample = sampler.read();
@@ -24,9 +24,9 @@ fn check() {
         }
         println!();
     }
-    let settings = usage_orb::config::Settings::load();
-    for service in usage_orb::quota::Service::ALL {
-        match usage_orb::providers::read(service, &settings).result {
+    let settings = itana::config::Settings::load();
+    for service in itana::quota::Service::ALL {
+        match itana::providers::read(service, &settings).result {
             Ok(limits) => limits.iter().for_each(|l| println!("{} {}: {:.0}% left", service.name(), l.label, l.left)),
             Err(problem) => println!("{}: {} ({problem:?})", service.name(), problem.message(service)),
         }

@@ -1,18 +1,18 @@
 //! The Windows side: two layered windows, the tray icon and the timers. Only the quotas are
 //! read on threads of their own, because the programs that know them take seconds.
 
+use itana::config::{Mode, Settings, Side, ALERTS, INTERVALS, QUOTA_MINUTES};
+use itana::gesture::EdgeSwipe;
+use itana::providers;
+use itana::quota::{self, Problem, Service, ServiceState};
+use itana::render::{
+    self, Action, Choice, Fonts, Gauge, OrbFrame, Page, PanelView, Rows, ORB_RADIUS, ORB_SIZE, PANEL_MARGIN,
+};
+use itana::stats::{self, Sampler};
 use std::cell::RefCell;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
-use usage_orb::config::{Mode, Settings, Side, ALERTS, INTERVALS, QUOTA_MINUTES};
-use usage_orb::gesture::EdgeSwipe;
-use usage_orb::providers;
-use usage_orb::quota::{self, Problem, Service, ServiceState};
-use usage_orb::render::{
-    self, Action, Choice, Fonts, Gauge, OrbFrame, Page, PanelView, Rows, ORB_RADIUS, ORB_SIZE, PANEL_MARGIN,
-};
-use usage_orb::stats::{self, Sampler};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -25,8 +25,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const ORB_CLASS: windows_sys::core::PCWSTR = w!("UsageOrb");
-const PANEL_CLASS: windows_sys::core::PCWSTR = w!("UsageOrbPanel");
+const ORB_CLASS: windows_sys::core::PCWSTR = w!("Itana");
+const PANEL_CLASS: windows_sys::core::PCWSTR = w!("ItanaPanel");
 
 const WM_TRAY: u32 = WM_APP + 1;
 /// Sent by a second launch: come back into view.
@@ -49,7 +49,7 @@ const LINGER: f32 = 1.6;
 const OPENING: f32 = 0.22;
 
 const RUN_KEY: windows_sys::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_NAME: windows_sys::core::PCWSTR = w!("UsageOrb");
+const RUN_NAME: windows_sys::core::PCWSTR = w!("ITANA");
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -153,7 +153,7 @@ struct App {
 pub fn run() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        CreateMutexW(std::ptr::null(), 0, w!("UsageOrb.Running"));
+        CreateMutexW(std::ptr::null(), 0, w!("Itana.Running"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let other = FindWindowW(ORB_CLASS, std::ptr::null());
             if !other.is_null() {
@@ -175,7 +175,7 @@ pub fn run() {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | extra,
                 class,
-                w!("Usage Orb"),
+                w!("ITANA"),
                 WS_POPUP,
                 0,
                 0,
@@ -999,7 +999,7 @@ fn fullscreen_app_on(x: i32, y: i32) -> bool {
         let mut class = [0u16; 32];
         let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..length]);
-        if class == "Progman" || class == "WorkerW" || class.starts_with("UsageOrb") {
+        if class == "Progman" || class == "WorkerW" || class.starts_with("Itana") {
             return false;
         }
         if GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {

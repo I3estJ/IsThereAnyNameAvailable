@@ -1,8 +1,8 @@
 [package]
-name = "usage-orb"
+name = "itana"
 version = "0.1.0"
 edition = "2021"
-description = "A small floating Windows widget for CPU, RAM and GPU use and the Claude and ChatGPT quota left"
+description = "IsThereAnyNameAvailable: a small floating Windows widget for CPU, RAM and GPU use and the Claude and ChatGPT quota left"
 license = "MIT"
 publish = false
 

@@ -1,9 +1,11 @@
-# Usage Orb
+# IsThereAnyNameAvailable (ITANA)
 
 A small floating Windows widget, written in Rust, that shows two things at a glance:
 
 - how busy your PC is: **CPU, RAM and GPU**
 - how much of your **Claude and ChatGPT (Codex)** quota is left
+
+Why the name? Every good one was taken, so the question became the answer. Call it **ITANA** for short.
 
 > **This project is vibe coded.** The code and this README were written by AI (Claude), directed by a person who uses the widget. It has automated tests and has been tried on one Windows 11 laptop. Treat it as code that no person has fully reviewed, and look it over yourself before you rely on it.
 
@@ -33,7 +35,7 @@ Both quotas are optional. Without them the widget still shows your PC's use and 
    cargo build --release
    ```
 
-The finished program is `target\release\usage-orb.exe`. It is a single file with nothing to install. Put it in a folder of its own that you can write to, because it saves its settings next to itself, then double-click it. You can delete the `target` folder afterwards, which takes about 500 MB.
+The finished program is `target\release\itana.exe`. It is a single file with nothing to install. Put it in a folder of its own that you can write to, because it saves its settings next to itself, then double-click it. You can delete the `target` folder afterwards, which takes about 500 MB.
 
 ## Use it
 
@@ -64,7 +66,7 @@ Asking sends no prompt to a model, so it uses no quota. If either program change
 
 - The widget makes no network connections of its own. Claude Code and Codex contact their own services, as they always do.
 - It never reads, stores or sends your logins, and it collects nothing.
-- Its settings stay in `usage-orb.ini`, next to the program. *Start with Windows* adds one entry to your user's startup list.
+- Its settings stay in `itana.ini`, next to the program. *Start with Windows* adds one entry to your user's startup list.
 
 ## If something doesn't work
 
@@ -75,18 +77,18 @@ Asking sends no prompt to a model, so it uses no quota. If either program change
 | Claude Code not found, or Codex not found | Install it, or set its full path as shown below |
 | Update Claude Code, then refresh | Run `claude update` |
 
-`usage-orb.ini` has a few settings that are not on the settings page:
+`itana.ini` has a few settings that are not on the settings page:
 
 | Setting | Meaning |
 |---|---|
 | `claude_config_dir` | The Claude Code profile folder to read, if you have more than one |
 | `claude_path`, `codex_path` | Full path of the program, if the widget can't find it |
 
-To check the readings without the widget, run `usage-orb.exe --check > out.txt` in Command Prompt.
+To check the readings without the widget, run `itana.exe --check > out.txt` in Command Prompt.
 
 ## Remove it
 
-Turn off *Start with Windows*, choose *Quit Usage Orb*, then delete the program and `usage-orb.ini`.
+Turn off *Start with Windows*, choose *Quit ITANA*, then delete the program and `itana.ini`.
 
 ## Work on the code
 

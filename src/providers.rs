@@ -98,7 +98,7 @@ fn read_codex(program: &Path) -> Result<Vec<Meter>, Problem> {
     };
 
     send(json!({"id": 1, "method": "initialize", "params": {"clientInfo": {
-        "name": "usage-orb", "title": "Usage Orb", "version": env!("CARGO_PKG_VERSION")
+        "name": "itana", "title": "ITANA", "version": env!("CARGO_PKG_VERSION")
     }}}))?;
     wait_for(1)?;
     send(json!({"method": "initialized"}))?;
@@ -109,7 +109,7 @@ fn read_codex(program: &Path) -> Result<Vec<Meter>, Problem> {
 fn quiet_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     // An empty folder of our own, so no project's settings are picked up.
-    let work = std::env::temp_dir().join("usage-orb");
+    let work = std::env::temp_dir().join("itana");
     let _ = std::fs::create_dir_all(&work);
     command.current_dir(work).stdout(Stdio::piped()).stderr(Stdio::null());
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

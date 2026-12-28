@@ -1,4 +1,4 @@
-//! The widget's settings, kept as `usage-orb.ini` next to the program.
+//! The widget's settings, kept as `itana.ini` next to the program.
 
 use std::path::{Path, PathBuf};
 
@@ -123,7 +123,7 @@ fn path(text: &str) -> Option<PathBuf> {
 }
 
 fn file() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.with_file_name("usage-orb.ini"))
+    Some(std::env::current_exe().ok()?.with_file_name("itana.ini"))
 }
 
 #[cfg(test)]
