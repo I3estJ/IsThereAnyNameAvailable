@@ -46,6 +46,7 @@ The finished program is `target\release\itana.exe`. It is a single file with not
   - **Slide from:** the screen edge for *Hidden*.
   - **Start with Windows:** off until you turn it on.
   - **Update** times, and the percentage at which a quota alert appears.
+  - **Close after leaving:** how long the panel stays once the mouse has left it, when it came out of a screen edge. A click anywhere else closes it at once.
 
 Use of 90% or more turns red, and so does a quota at the alert level. The orb hides while a full-screen app is in front. On battery the liquid stands still to save power.
 

@@ -22,7 +22,7 @@ const ROW: f32 = 78.0;
 const CHART_TOP: f32 = 19.0;
 const CHART_HEIGHT: f32 = 28.0;
 const FOOTER: f32 = 32.0;
-const SETTINGS_HEIGHT: f32 = 372.0;
+const SETTINGS_HEIGHT: f32 = 410.0;
 /// The quota part of the panel.
 const HEADER: f32 = 24.0;
 const LIMIT: f32 = 36.0;
@@ -490,6 +490,7 @@ pub enum Choice {
     Interval,
     QuotaMinutes,
     Alert,
+    CloseAfter,
 }
 
 /// How much the usage page has to show, which decides its height.
@@ -526,6 +527,8 @@ pub struct PanelView<'a> {
     pub interval: u32,
     pub quota_minutes: u32,
     pub alert_at: f32,
+    /// Seconds a panel that slid out stays once the mouse has left it.
+    pub close_after: u32,
     pub quotas: &'a [ServiceState; 2],
     pub refreshing: bool,
     pub now: i64,
@@ -554,9 +557,14 @@ const AUTOSTART_TOP: f32 = 176.0;
 const INTERVAL_TOP: f32 = 214.0;
 const QUOTA_TOP: f32 = 252.0;
 const ALERT_TOP: f32 = 290.0;
-const QUIT_TOP: f32 = 332.0;
-const CHOICES: [(Choice, f32); 3] =
-    [(Choice::Interval, INTERVAL_TOP), (Choice::QuotaMinutes, QUOTA_TOP), (Choice::Alert, ALERT_TOP)];
+const CLOSE_TOP: f32 = 328.0;
+const QUIT_TOP: f32 = 370.0;
+const CHOICES: [(Choice, f32); 4] = [
+    (Choice::Interval, INTERVAL_TOP),
+    (Choice::QuotaMinutes, QUOTA_TOP),
+    (Choice::Alert, ALERT_TOP),
+    (Choice::CloseAfter, CLOSE_TOP),
+];
 
 /// Everything clickable on a page, for both drawing and clicks.
 pub fn targets(page: Page, rows: Rows) -> Vec<(Action, Area)> {
@@ -619,10 +627,13 @@ pub fn panel(pixmap: &mut Pixmap, fonts: &Fonts, view: &PanelView, scale: f32) {
     }
 }
 
-/// The panel's background with its shadow and a thin light border. Computed directly,
+/// The panel's background with its shadow and a bright outline, which stands out on dark and
+/// light backgrounds. Computed directly,
 /// because stacking translucent shapes is by far the slowest part of a frame.
 fn card(pixmap: &mut Pixmap, height: f32, scale: f32) {
     const CORNER: f32 = 18.0;
+    const OUTLINE: f32 = 2.0;
+    let outline = mix(RAM, WHITE, 0.30);
     let base = [0.085, 0.09, 0.122];
     let plain = premultiplied(base, 1.0);
     let (half_w, half_h) = (PANEL_WIDTH / 2.0, height / 2.0 - PANEL_MARGIN);
@@ -637,14 +648,14 @@ fn card(pixmap: &mut Pixmap, height: f32, scale: f32) {
         let x = ((index % width) as f32 + 0.5) / scale;
         let y = ((index / width) as f32 + 0.5) / scale;
         let edge = distance(x, y);
-        if edge < -2.0 {
+        if edge < -OUTLINE - 1.0 {
             *pixel = plain;
             continue;
         }
         let body = (0.5 - edge * scale).clamp(0.0, 1.0);
-        let border = (0.5 - ((edge + 0.5).abs() - 0.5) * scale).clamp(0.0, 1.0) * 0.09;
+        let border = (0.5 + (edge + OUTLINE) * scale).clamp(0.0, 1.0);
         let shadow = (1.0 - distance(x, y - 4.0) / 13.0).clamp(0.0, 1.0) * 0.23;
-        *pixel = premultiplied(mix(base, WHITE, border).map(|c| c * body), body + shadow * (1.0 - body));
+        *pixel = premultiplied(mix(base, outline, border).map(|c| c * body), body + shadow * (1.0 - body));
     }
 }
 
@@ -752,6 +763,7 @@ fn settings_page(canvas: &mut Canvas, view: &PanelView) {
             Choice::Interval => ("Update PC every", format!("{} s", view.interval)),
             Choice::QuotaMinutes => ("Update quota every", format!("{} min", view.quota_minutes)),
             Choice::Alert => ("Quota alert at", format!("{:.0}% left", view.alert_at)),
+            Choice::CloseAfter => ("Close after leaving", format!("{} s", view.close_after)),
         };
         canvas.text(label, Weight::Regular, 12.5, left, y + top + 17.5, Align::Left, &white);
         // Centred between the two step buttons.

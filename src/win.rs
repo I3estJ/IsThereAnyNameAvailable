@@ -1,7 +1,7 @@
 //! The Windows side: two layered windows, the tray icon and the timers. Only the quotas are
 //! read on threads of their own, because the programs that know them take seconds.
 
-use itana::config::{Mode, Settings, Side, ALERTS, INTERVALS, QUOTA_MINUTES};
+use itana::config::{Mode, Settings, Side, ALERTS, CLOSE_AFTER, INTERVALS, QUOTA_MINUTES};
 use itana::gesture::EdgeSwipe;
 use itana::providers;
 use itana::quota::{self, Problem, Service, ServiceState};
@@ -44,8 +44,6 @@ const WATCHING_EDGE: u32 = 40;
 const RESTING: u32 = 120;
 const STILL: u32 = 500;
 
-/// How long the slid-out panel stays once the mouse has left it, in seconds.
-const LINGER: f32 = 1.6;
 const OPENING: f32 = 0.22;
 
 const RUN_KEY: windows_sys::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -123,6 +121,8 @@ struct App {
     hovered: (Option<Action>, Option<usize>),
 
     panel_open: bool,
+    /// The window that was in use when the panel opened.
+    in_use: HWND,
     /// 0 closed to 1 open.
     panel_shown: f32,
     anchor: Anchor,
@@ -324,6 +324,7 @@ impl App {
             panel_dirty: true,
             hovered: (None, None),
             panel_open: false,
+            in_use: std::ptr::null_mut(),
             panel_shown: 0.0,
             anchor: Anchor::Button,
             page: Page::Usage,
@@ -448,8 +449,12 @@ impl App {
 
         let hidden_mode = self.settings.mode == Mode::Edge;
         let mouse = cursor();
+        let buttons = mouse_buttons();
+        if self.panel_open && self.used_elsewhere(mouse, buttons.pressed) {
+            self.close_panel();
+        }
         if hidden_mode {
-            self.watch_edge(mouse);
+            self.watch_edge(mouse, buttons.left_held);
         }
         let fading = approach(&mut self.button_shown, if hidden_mode { 0.0 } else { 1.0 }, dt * 11.0);
         let visible = !self.covered && self.button_shown > 0.0;
@@ -508,7 +513,7 @@ impl App {
 
         let pace = if (visible || self.panel_shown > 0.0) && (busy || opening) {
             LIVELY
-        } else if hidden_mode && !self.covered && self.panel_shown == 0.0 {
+        } else if hidden_mode && !self.covered {
             WATCHING_EDGE
         } else if self.panel_open || (visible && (!self.at_rest || gliding)) {
             CALM
@@ -568,6 +573,9 @@ impl App {
         self.autostart = autostart_enabled();
         self.ask_refresh(Duration::from_secs(60));
         self.panel_dirty = true;
+        self.in_use = unsafe { GetForegroundWindow() };
+        // Forget the click that opened the panel, so it doesn't count as one outside it.
+        mouse_buttons();
         // Puts the panel on screen now: a window must be visible before it can take the focus.
         self.tick();
     }
@@ -576,6 +584,20 @@ impl App {
     /// panel the user clicked for: a slide along the edge must not interrupt their typing.
     fn focus_panel(&self) {
         unsafe { SetForegroundWindow(self.panel) };
+    }
+
+    /// Whether the user has clicked outside the panel or switched to another window. A panel
+    /// that slid out has no focus to lose, so Windows doesn't tell us.
+    fn used_elsewhere(&self, mouse: POINT, pressed: bool) -> bool {
+        unsafe {
+            let under = WindowFromPoint(mouse);
+            // A click on the orb closes the panel by itself.
+            if pressed && under != self.panel && under != self.orb {
+                return true;
+            }
+            let now = GetForegroundWindow();
+            !now.is_null() && now != self.in_use && now != self.panel
+        }
     }
 
     fn show_page(&mut self, page: Page) {
@@ -665,6 +687,7 @@ impl App {
             interval: self.settings.interval,
             quota_minutes: self.settings.quota_minutes,
             alert_at: self.settings.alert_at as f32,
+            close_after: self.settings.close_after,
             quotas: &self.quotas,
             refreshing: self.refreshing.contains(&true),
             now: quota::now(),
@@ -756,10 +779,9 @@ impl App {
 
     // ------------------------------------------------------------ hidden mode
 
-    fn watch_edge(&mut self, mouse: POINT) {
+    fn watch_edge(&mut self, mouse: POINT, held: bool) {
         let time = self.started.elapsed().as_secs_f64() as f32;
         // With a button held down it is a drag or a selection, not our gesture.
-        let held = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0;
         let sliding = !held && !self.covered && at_edge(self.settings.side, mouse);
         if self.swipe.update(sliding, mouse.y as f32 / self.scale, time) && !self.panel_open {
             self.open_panel(Anchor::Edge(self.settings.side, mouse.x, mouse.y), Page::Usage);
@@ -779,7 +801,7 @@ impl App {
             self.away_since = None;
         } else if self.visited {
             let since = *self.away_since.get_or_insert_with(Instant::now);
-            if since.elapsed().as_secs_f32() > LINGER {
+            if since.elapsed().as_secs() >= self.settings.close_after as u64 {
                 self.close_panel();
             }
         }
@@ -836,6 +858,7 @@ impl App {
             Choice::Interval => (&mut self.settings.interval, &INTERVALS[..]),
             Choice::QuotaMinutes => (&mut self.settings.quota_minutes, &QUOTA_MINUTES[..]),
             Choice::Alert => (&mut self.settings.alert_at, &ALERTS[..]),
+            Choice::CloseAfter => (&mut self.settings.close_after, &CLOSE_AFTER[..]),
         };
         let next = if up { choices.iter().find(|c| **c > *value) } else { choices.iter().rev().find(|c| **c < *value) };
         let Some(next) = next else {
@@ -850,7 +873,7 @@ impl App {
                 self.set_sampling();
             }
             Choice::QuotaMinutes => self.quota_minutes_changed = true,
-            Choice::Alert => {}
+            Choice::Alert | Choice::CloseAfter => {}
         }
     }
 
@@ -954,6 +977,17 @@ fn cursor() -> POINT {
         point = POINT { x: i32::MIN / 4, y: i32::MIN / 4 };
     }
     point
+}
+
+struct Buttons {
+    left_held: bool,
+    /// A button is down, or was clicked since the last call.
+    pressed: bool,
+}
+
+fn mouse_buttons() -> Buttons {
+    let [left, right, middle] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|key| unsafe { GetAsyncKeyState(key as i32) });
+    Buttons { left_held: left < 0, pressed: left != 0 || right != 0 || middle != 0 }
 }
 
 fn monitor_info(monitor: HMONITOR) -> MONITORINFO {

@@ -20,10 +20,12 @@ pub enum Side {
 }
 
 /// Choices on the settings page: seconds between PC readings, minutes between quota
-/// readings, and the percent left at which to notify.
+/// readings, the percent left at which to notify, and the seconds a panel that slid out
+/// stays once the mouse has left it.
 pub const INTERVALS: [u32; 4] = [1, 2, 5, 10];
 pub const QUOTA_MINUTES: [u32; 6] = [1, 2, 5, 10, 15, 30];
 pub const ALERTS: [u32; 10] = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50];
+pub const CLOSE_AFTER: [u32; 7] = [1, 2, 3, 5, 10, 20, 30];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -34,6 +36,7 @@ pub struct Settings {
     pub interval: u32,
     pub quota_minutes: u32,
     pub alert_at: u32,
+    pub close_after: u32,
     /// Which Claude Code profile to read. Empty means Claude Code's default.
     pub claude_config_dir: Option<PathBuf>,
     /// Set these only if the widget can't find the programs itself.
@@ -52,6 +55,7 @@ impl Default for Settings {
             interval: 1,
             quota_minutes: 5,
             alert_at: 20,
+            close_after: 2,
             claude_config_dir: None,
             claude_path: None,
             codex_path: None,
@@ -74,6 +78,7 @@ impl Settings {
                 "interval" => settings.interval = value.parse().unwrap_or(1).clamp(1, 60),
                 "quota_minutes" => settings.quota_minutes = value.parse().unwrap_or(5).clamp(1, 120),
                 "alert_at" => settings.alert_at = value.parse().unwrap_or(20).min(100),
+                "close_after" => settings.close_after = value.parse().unwrap_or(2).clamp(1, 600),
                 "claude_config_dir" => settings.claude_config_dir = path(value),
                 "claude_path" => settings.claude_path = path(value),
                 "codex_path" => settings.codex_path = path(value),
@@ -89,8 +94,8 @@ impl Settings {
         let mode = if self.mode == Mode::Edge { "hidden" } else { "floating" };
         let side = if self.side == Side::Left { "left" } else { "right" };
         let mut text = format!(
-            "mode={mode}\r\nside={side}\r\ninterval={}\r\nquota_minutes={}\r\nalert_at={}\r\n",
-            self.interval, self.quota_minutes, self.alert_at
+            "mode={mode}\r\nside={side}\r\ninterval={}\r\nquota_minutes={}\r\nalert_at={}\r\nclose_after={}\r\n",
+            self.interval, self.quota_minutes, self.alert_at, self.close_after
         );
         for (key, path) in [
             ("claude_config_dir", &self.claude_config_dir),
@@ -137,6 +142,7 @@ mod tests {
             side: Side::Left,
             position: Some((-1200, 40)),
             interval: 5,
+            close_after: 10,
             claude_config_dir: Some("C:\\some where\\x=y".into()),
             alerted: vec!["Claude/5-hour".into(), "ChatGPT/Weekly, a".into()],
             ..Settings::default()

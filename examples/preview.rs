@@ -91,6 +91,7 @@ fn main() {
             interval: 1,
             quota_minutes: 5,
             alert_at: 20.0,
+            close_after: 2,
             quotas,
             refreshing: false,
             now: 1_000_000,
@@ -101,6 +102,18 @@ fn main() {
         println!("{name}: {:?} a frame", start.elapsed() / 20);
         pixmap.save_png(format!("{out}/{name}.png")).unwrap();
     }
+
+    // The panel on a dark and on a light background, to check that its outline stands out.
+    let panel = Pixmap::load_png(format!("{out}/panel.png")).unwrap();
+    let (w, h) = (panel.width(), panel.height());
+    let mut both = Pixmap::new(w * 2, h).unwrap();
+    for (x, shade) in [(0, 18), (w, 245)] {
+        let mut half = Pixmap::new(w, h).unwrap();
+        half.fill(tiny_skia::Color::from_rgba8(shade, shade, shade, 255));
+        half.draw_pixmap(0, 0, panel.as_ref(), &Default::default(), Default::default(), None);
+        both.draw_pixmap(x as i32, 0, half.as_ref(), &Default::default(), Default::default(), None);
+    }
+    both.save_png(format!("{out}/outline.png")).unwrap();
 
     if std::env::args().nth(2).as_deref() == Some("icon") {
         std::fs::write("assets/icon.ico", ico(&[16, 24, 32, 48, 256])).unwrap();
