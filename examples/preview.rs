@@ -79,6 +79,7 @@ fn main() {
         now,
         max,
         energy: full_at.is_some(),
+        countdown: false,
         full_at,
     };
     let game = |name: &str, color, rows| Game {
@@ -99,6 +100,14 @@ fn main() {
             [0.72, 0.55, 0.98],
             vec![row("Fuel", 288.0, 300.0, Some(1_004_000)), row("Daily quests", 2.0, 5.0, None)],
         ),
+        Game {
+            edit: true,
+            ..game(
+                "Example Runner",
+                [1.0, 0.56, 0.72],
+                vec![Row { countdown: true, energy: false, ..row("Run", 0.0, 3000.0, Some(1_001_812)) }],
+            )
+        },
         Game {
             login: true,
             problem: Some("Not connected".into()),

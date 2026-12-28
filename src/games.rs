@@ -22,7 +22,9 @@ pub struct Row {
     pub max: f64,
     /// Energy refills by itself, so a full bar is bad news. For a task it is good news.
     pub energy: bool,
-    /// When the energy is full, in Unix seconds.
+    /// Seconds to wait, started by the user. Not running without `full_at`.
+    pub countdown: bool,
+    /// When the energy is full or the countdown is over, in Unix seconds.
     pub full_at: Option<i64>,
 }
 
@@ -43,7 +45,12 @@ impl Row {
     }
 
     pub fn done(&self) -> bool {
-        !self.energy && self.now >= self.max
+        !self.energy && !self.countdown && self.now >= self.max
+    }
+
+    /// Seconds left of a countdown that was started. 0 once it is over.
+    pub fn left(&self, now: i64) -> Option<i64> {
+        self.full_at.filter(|_| self.countdown).map(|end| (end - now).max(0))
     }
 }
 
@@ -96,10 +103,35 @@ impl Game {
         self.problem = answer.problem;
     }
 
+    /// Whether a countdown of this game is running, if it has one.
+    pub fn running(&self, now: i64) -> Option<bool> {
+        let mut countdowns = self.rows.iter().filter(|row| row.countdown).peekable();
+        countdowns.peek()?;
+        Some(countdowns.any(|row| row.left(now).is_some_and(|left| left > 0)))
+    }
+
+    /// Countdowns that have just ended. Each is reported once, and not if it ended long ago.
+    pub fn just_ended(&self, now: i64, alerted: &mut Vec<String>) -> Vec<String> {
+        let mut fresh = Vec::new();
+        for row in self.rows.iter().filter(|row| row.countdown) {
+            let place = format!("{}/{}@", self.name, row.label).replace(['|', '\r', '\n'], " ");
+            let key = format!("{place}{}", row.full_at.unwrap_or(0));
+            if row.left(now) != Some(0) || alerted.contains(&key) {
+                continue;
+            }
+            alerted.retain(|k| !k.starts_with(&place));
+            alerted.push(key);
+            if row.full_at.is_some_and(|end| now - end < 600) {
+                fresh.push(row.label.clone());
+            }
+        }
+        fresh
+    }
+
     /// Energy that has just become nearly full. Each is reported once until it is spent.
     pub fn new_alerts(&self, alerted: &mut Vec<String>) -> Vec<String> {
         let mut fresh = Vec::new();
-        for row in &self.rows {
+        for row in self.rows.iter().filter(|row| row.energy) {
             let key = format!("{}/{}", self.name, row.label).replace(['|', '\r', '\n'], " ");
             if !row.nearly_full(row.now) {
                 alerted.retain(|k| *k != key);
@@ -137,8 +169,17 @@ fn powershell() -> PathBuf {
 }
 
 pub fn read(module: &Path) -> Answer {
+    run(module, None)
+}
+
+/// Starts or stops the module's countdown. It answers with the new state.
+pub fn press(module: &Path) -> Answer {
+    run(module, Some("-Press"))
+}
+
+fn run(module: &Path, argument: Option<&str>) -> Answer {
     let mut command = quiet_command(&powershell());
-    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(module);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(module).args(argument);
     output_of(command, TIMEOUT).map_or_else(|_| failed("Can't run this module"), |text| parse(&text))
 }
 
@@ -195,6 +236,7 @@ fn row(value: &Value) -> Option<Row> {
         now: number("now")?,
         max: number("max").filter(|max| *max > 0.0)?,
         energy: value["energy"] == true,
+        countdown: value["countdown"] == true,
         full_at: value["full_at"].as_i64().filter(|at| *at > 0),
     })
 }
@@ -251,11 +293,31 @@ mod tests {
     }
 
     #[test]
+    fn a_countdown_ends_once() {
+        let mut game = Game::new("games/some.ps1".into());
+        let start =
+            |end: &str| parse(&format!(r#"{{"rows":[{{"label":"Run","now":0,"max":60,"countdown":true{end}}}]}}"#));
+        game.apply(start(""), 0);
+        assert_eq!((game.running(0), game.rows[0].left(0)), (Some(false), None));
+        game.apply(start(r#","full_at":1000"#), 940);
+        assert_eq!(
+            (game.running(999), game.running(1000), game.rows[0].left(970)),
+            (Some(true), Some(false), Some(30))
+        );
+        let mut alerted = vec!["Claude/5-hour".to_string()];
+        let mut ended = |now| game.just_ended(now, &mut alerted).len();
+        assert_eq!([ended(999), ended(1000), ended(1001)], [0, 1, 0]);
+        assert_eq!(game.just_ended(9000, &mut Vec::new()).len(), 0);
+        assert_eq!(good().rows.iter().filter(|row| row.countdown).count(), 0);
+    }
+
+    #[test]
     fn nearly_full_energy_is_reported_once() {
         let mut game = Game::new("games/some.ps1".into());
         let mut alerted = Vec::new();
         let mut fired = |now| {
-            game.rows = vec![Row { label: "Energy".into(), now, max: 200.0, energy: true, full_at: None }];
+            game.rows =
+                vec![Row { label: "Energy".into(), now, max: 200.0, energy: true, countdown: false, full_at: None }];
             game.new_alerts(&mut alerted).len()
         };
         assert_eq!([fired(100.0), fired(180.0), fired(200.0), fired(20.0), fired(190.0)], [0, 1, 0, 0, 1]);

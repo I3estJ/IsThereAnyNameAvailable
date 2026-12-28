@@ -60,7 +60,7 @@ ITANA can also show the energy and daily quests of your games. Each game is a sm
 2. Copy the games you play from `games\examples` into `games`.
 3. Open the box and click the game pad button.
 
-The examples are Genshin Impact, Honkai: Star Rail and Arknights: Endfield, which ask you to sign in, and Uma Musume, which is a timer: you type your numbers and it counts them up.
+The examples are Genshin Impact, Honkai: Star Rail and Arknights: Endfield, which ask you to sign in, and two that work for any game: a countdown with a Start button, and an energy timer that counts up the numbers you type.
 
 ![The games page with sample games](docs/games.png)
 

@@ -7,7 +7,8 @@ This folder starts without games. **Copy the ones you play from `examples` into 
 | Example | What it shows how to do |
 |---|---|
 | `mygame.ps1` | The simplest module, with made-up numbers |
-| `umamusume.ps1` | A timer, for a game that can't be read. You type your numbers and it counts them up |
+| `countdown.ps1` | A countdown with a Start button, set to 50 minutes |
+| `energytimer.ps1` | An energy timer, for a game that can't be read. You type your numbers and it counts them up |
 | `genshin.ps1`, `starrail.ps1` | Two games that share one login and one website |
 | `endfield.ps1` | A website that wants every request signed |
 
@@ -50,9 +51,11 @@ To share it with others, add it to `examples` and open a pull request.
 
 ## Make a timer
 
-Many games have no website that shows your energy. Copy `examples\umamusume.ps1` into this folder under a new name, then change the name, the color, each `Max`, the `Minutes` it takes to get one more, and the time the game's day starts in UTC. Click **Edit** on the Games page to type your numbers, and again after you spend some.
+**A countdown** waits for one thing and tells you when it is over. Copy `examples\countdown.ps1` into this folder under a new name, then change the name, the color, the label and the minutes. **Start** and **Edit** are on the Games page.
 
-A timer never contacts the game, so it needs no login and can't affect your account.
+**An energy timer** is for games with no website that shows your energy. Copy `examples\energytimer.ps1` into this folder under a new name, then change the name, the color, each `Max`, the `Minutes` it takes to get one more, and the time the game's day starts in UTC. Click **Edit** on the Games page to type your numbers, and again after you spend some.
+
+Neither contacts the game, so they need no login and can't affect your account.
 
 ## What a module prints
 
@@ -70,6 +73,7 @@ A timer never contacts the game, so it needs no login and can't affect your acco
 | `now`, `max` | The two numbers of the bar |
 | `energy` | `true` for something that refills. It turns red and notifies you at 90%. Without it the row is a task, which shows *Done* when it is full |
 | `full_at` | When the energy will be full, in Unix seconds. ITANA counts up to it between readings |
+| `countdown` | `true` for a countdown of `max` seconds, which ends at `full_at` and isn't running without it. It adds a *Start* button, which runs the module with `-Press`. The module then prints its new state |
 
 If something is wrong, print a `problem` instead of `rows`, up to 38 characters. Add `"login":true` to show *Click to sign in*.
 

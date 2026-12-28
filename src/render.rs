@@ -487,6 +487,8 @@ pub enum Action {
     SignIn(usize),
     /// Lets the user type the numbers of the game in this place.
     Edit(usize),
+    /// Starts or stops the countdown of the game in this place.
+    StartStop(usize),
     /// To the next lower or higher choice.
     Less(Choice),
     More(Choice),
@@ -507,6 +509,7 @@ pub struct GameRows {
     pub bars: usize,
     pub login: bool,
     pub edit: bool,
+    pub countdown: bool,
 }
 
 /// How much the pages have to show, which decides their height.
@@ -529,6 +532,7 @@ impl Rows {
                     bars: game.rows.len(),
                     login: game.login,
                     edit: game.edit,
+                    countdown: game.rows.iter().any(|row| row.countdown),
                 })
             }),
             game_count: games.len().min(MAX_GAMES),
@@ -646,6 +650,9 @@ pub fn targets(page: Page, rows: Rows) -> Vec<(Action, Area)> {
                 }
                 if game.edit {
                     all.push((Action::Edit(index), (right - 32.0, top - 4.0, 40.0, 22.0)));
+                }
+                if game.countdown {
+                    all.push((Action::StartStop(index), (right - 78.0, top - 4.0, 44.0, 22.0)));
                 }
             }
             all
@@ -771,6 +778,12 @@ fn control(canvas: &mut Canvas, view: &PanelView, action: Action, area: Area, ho
         }
         Action::SignIn(_) => {
             canvas.text("Click to sign in", Weight::Bold, 12.5, left + 8.0, cy + 4.5, Align::Left, &ink);
+        }
+        Action::StartStop(index) => {
+            let running = view.games.get(index).and_then(|game| game.running(view.now)) == Some(true);
+            let ink = paint(if hot { WHITE } else { ON }, 1.0);
+            let label = if running { "Stop" } else { "Start" };
+            canvas.text(label, Weight::Bold, 12.0, cx, cy + 4.5, Align::Center, &ink);
         }
         Action::Edit(_) => {
             canvas.text("Edit", Weight::Bold, 12.0, left + width - 8.0, cy + 4.5, Align::Right, &ink);
@@ -948,6 +961,16 @@ fn bar(canvas: &mut Canvas, top: f32, part: f32, color: Rgb) {
     }
 }
 
+/// Seconds as 49:59 or 1:05:00.
+fn clock(seconds: i64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 fn games_page(canvas: &mut Canvas, view: &PanelView) {
     let (left, right) = (PANEL_MARGIN + PAD, PANEL_MARGIN + PANEL_WIDTH - PAD);
     let (white, muted) = (paint(WHITE, 1.0), paint(MUTED, 1.0));
@@ -969,15 +992,18 @@ fn games_page(canvas: &mut Canvas, view: &PanelView) {
         for row in &game.rows {
             let amount = row.amount(game.read_at.unwrap_or(view.now), view.now);
             let label = match row.full_at {
-                Some(at) if on_row(view, top) && at > view.now => {
+                Some(at) if row.energy && on_row(view, top) && at > view.now => {
                     format!("{}, full in {}", row.label, until(at, view.now))
                 }
                 _ => row.label.clone(),
             };
             canvas.text(&label, Weight::Regular, 12.5, left, top + 12.0, Align::Left, &muted);
             let full = row.nearly_full(amount);
-            let (value, ink) = if row.done() {
+            let left = row.left(view.now);
+            let (value, ink) = if row.done() || left == Some(0) {
                 ("Done".to_string(), ON)
+            } else if row.countdown {
+                (clock(left.unwrap_or(row.max as i64)), if left.is_some() { WHITE } else { MUTED })
             } else {
                 (format!("{amount:.0} / {:.0}", row.max), if full { RED } else { WHITE })
             };
@@ -989,7 +1015,11 @@ fn games_page(canvas: &mut Canvas, view: &PanelView) {
             } else {
                 color
             };
-            bar(canvas, top + 19.0, (amount / row.max) as f32, ink);
+            // A countdown fills up as the time passes.
+            let part =
+                if row.countdown { left.map_or(0.0, |left| 1.0 - left as f64 / row.max) } else { amount / row.max };
+            let ink = if left == Some(0) { ON } else { ink };
+            bar(canvas, top + 19.0, part as f32, ink);
             top += LIMIT;
         }
     }
@@ -1087,8 +1117,8 @@ mod tests {
 
     #[test]
     fn controls_stay_on_the_card_and_do_not_overlap() {
-        let mut games = [GameRows { bars: 0, login: true, edit: true }; MAX_GAMES];
-        games[1] = GameRows { bars: 3, login: false, edit: true };
+        let mut games = [GameRows { bars: 0, login: true, edit: true, countdown: true }; MAX_GAMES];
+        games[1] = GameRows { bars: 3, login: false, edit: true, countdown: true };
         for (page, rows) in [(Page::Usage, 2), (Page::Usage, 4), (Page::Games, 2), (Page::Settings, 4)]
             .map(|(p, gauges)| (p, Rows { gauges, limits: [3, 0], games, game_count: gauges }))
         {

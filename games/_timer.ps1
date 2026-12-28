@@ -1,5 +1,37 @@
-# For games that can't be read: you type the numbers once and this counts them up.
-# See umamusume.ps1 for how to use it.
+# For games that can't be read. Start-Countdown waits for one thing, see countdown.ps1.
+# Start-Timer counts up energy that you typed, see energytimer.ps1.
+
+# ITANA runs the module with -Press for its Start and Stop button, and with -Edit in a window.
+function Start-Countdown([string]$Label, [int]$Minutes, [switch]$Press, [switch]$Edit) {
+    $file = "countdown_$($GameName -replace '\W', '')"
+    $ends = 0
+    $saved = Read-Secret $file
+    if ($saved) {
+        $saved = $saved | ConvertFrom-Json
+        $Minutes = $saved.minutes
+        $ends = [long]$saved.ends
+    }
+    if ($Edit) {
+        $Host.UI.RawUI.WindowTitle = "ITANA: $GameName"
+        Write-Host "`n$GameName" -ForegroundColor Cyan
+        do {
+            $text = (Read-Host "Minutes for one $($Label.ToLower()), 1 to 1440 [$Minutes]").Trim()
+            $good = $text -eq '' -or ($text -match '^\d{1,4}$' -and [int]$text -ge 1 -and [int]$text -le 1440)
+            if (-not $good) { Write-Host 'Please type a number from 1 to 1440.' -ForegroundColor Yellow }
+        } until ($good)
+        if ($text) {
+            # A new length counts from the next start.
+            $Minutes = [int]$text
+            $ends = 0
+        }
+    }
+    if ($Press) { $ends = if ($ends -gt (Get-UnixTime)) { 0 } else { (Get-UnixTime) + $Minutes * 60 } }
+    if ($Press -or $Edit) { Save-Secret $file (ConvertTo-Json @{ minutes = $Minutes; ends = $ends } -Compress) }
+    if ($Edit) { return }
+    $row = [ordered]@{ label = $Label; now = 0; max = $Minutes * 60; countdown = $true }
+    if ($ends) { $row.full_at = $ends }
+    Send-Answer ([ordered]@{ name = $GameName; color = $GameColor; rows = @($row); edit = $true })
+}
 
 # Counts one timer up from what was typed. Amounts above the maximum don't refill.
 function Get-Refilled($Timer, [double]$Typed, [long]$At, [long]$Now) {

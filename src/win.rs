@@ -112,6 +112,7 @@ struct App {
 
     games: Vec<Game>,
     game_news: Receiver<GameNews>,
+    tell_games: Sender<GameNews>,
     refresh_games: Sender<()>,
     refreshing_games: bool,
     games_asked: Instant,
@@ -342,6 +343,7 @@ impl App {
         });
         let (refresh_games, wake) = channel();
         let (out, game_news) = channel();
+        let tell_games = out.clone();
         std::thread::spawn(move || watch_games(handle, out, wake));
         App {
             orb,
@@ -360,6 +362,7 @@ impl App {
             refresh_asked: now,
             games: Vec::new(),
             game_news,
+            tell_games,
             refresh_games,
             refreshing_games: true,
             games_asked: now,
@@ -439,6 +442,7 @@ impl App {
             self.update_tray(NIM_MODIFY, None);
         }
         self.icon_percent = percent;
+        self.check_countdowns();
         // The next frame, at most a few hundred milliseconds away, shows it.
         self.dirty = true;
         self.panel_dirty = true;
@@ -513,6 +517,37 @@ impl App {
                 let _ = window.wait();
                 let _ = refresh.send(());
             });
+        }
+    }
+
+    /// Presses the button of a game's countdown. Only this module runs, not every game.
+    fn start_or_stop(&self, index: usize) {
+        let Some(file) = self.games.get(index).map(|game| game.file.clone()) else {
+            return;
+        };
+        let (tell, orb) = (self.tell_games.clone(), self.orb as isize);
+        std::thread::spawn(move || {
+            let answer = games::press(&file);
+            if tell.send(GameNews::Answer(file, answer)).is_ok() {
+                unsafe { PostMessageW(orb as HWND, WM_GAMES, 0, 0) };
+            }
+        });
+    }
+
+    fn check_countdowns(&mut self) {
+        let known = self.settings.alerted.len();
+        let now = quota::now();
+        let mut ended = Vec::new();
+        for game in &self.games {
+            for label in game.just_ended(now, &mut self.settings.alerted) {
+                ended.push((game.name.clone(), format!("{label} finished")));
+            }
+        }
+        if known != self.settings.alerted.len() || !ended.is_empty() {
+            self.settings.save();
+        }
+        for (name, text) in ended {
+            self.update_tray(NIM_MODIFY, Some((&name, &text)));
         }
     }
 
@@ -982,6 +1017,7 @@ impl App {
                 let window = self.games.get(index).and_then(|game| games::edit(&game.file));
                 self.read_games_after(window);
             }
+            Action::StartStop(index) => self.start_or_stop(index),
             Action::Less(choice) => self.step(choice, false),
             Action::More(choice) => self.step(choice, true),
             Action::Quit => unsafe { PostQuitMessage(0) },

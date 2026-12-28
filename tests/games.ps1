@@ -63,7 +63,7 @@ try {
     $got = Run endfield @(Rule '*' @{ code = 10000 } 401)
     Check 'endfield, login ended' "$($got.login) $(Asked)" 'True 2'
     Check 'endfield, unknown login' (Run endfield @($refresh, (Rule '*' @{ code = 10001 }))).login $true
-    Check 'the timer asks for numbers' "$((Run umamusume @()).edit) $((Run umamusume @()).rows.Count)" 'True 0'
+    Check 'the timer asks for numbers' "$((Run energytimer @()).edit) $((Run energytimer @()).rows.Count)" 'True 0'
     . "$box\_timer.ps1"
     $tp = @{ Label = 'TP'; Max = 100; Minutes = 10 }
     $at = { param($typed, $later) $s = Get-Refilled $tp $typed 1000 (1000 + $later); "$($s.Amount) $($s.FullAt)" }
@@ -77,14 +77,22 @@ try {
     $now = Get-UnixTime
     $day = Get-DayStart '15:00' $now
     foreach ($case in @(($day + 0), 1), @(($day - 1), 0)) {
-        Save-Secret 'timer_UmaMusume' (ConvertTo-Json @{ timers = @(@{ label = 'TP'; typed = 40; at = $now - 1200 }, @{ label = 'RP'; typed = 5; at = $now }); done = $case[0] } -Compress -Depth 4)
-        $got = Run umamusume @()
+        Save-Secret 'timer_EnergyTimer' (ConvertTo-Json @{ timers = @(@{ label = 'Energy'; typed = 40; at = $now - 1200 }, @{ label = 'Tickets'; typed = 5; at = $now }); done = $case[0] } -Compress -Depth 4)
+        $got = Run energytimer @()
         Check "timer module, daily $($case[1])" "$($got.rows[0].now) $($got.rows[1].now) $($got.rows[2].now) $($got.edit)" "42 5 $($case[1]) True"
     }
     # Typed answers: 55, keep, y.
-    "55`n`ny" | powershell -NoProfile -ExecutionPolicy Bypass -File "$box\umamusume.ps1" -Edit | Out-Null
-    $got = Run umamusume @()
+    "55`n`ny" | powershell -NoProfile -ExecutionPolicy Bypass -File "$box\energytimer.ps1" -Edit | Out-Null
+    $got = Run energytimer @()
     Check 'numbers can be typed' "$($got.rows[0].now) $($got.rows[1].now) $($got.rows[2].now)" '55 5 1'
+    function Press { powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$box\countdown.ps1" -Press | ConvertFrom-Json }
+    $row = (Run countdown @()).rows[0]
+    Check 'countdown, not started' "$($row.countdown) $($row.max) $($row.full_at)" 'True 3000 '
+    Check 'countdown, started' ([math]::Abs((Press).rows[0].full_at - (Get-UnixTime) - 3000) -lt 10) $true
+    Check 'countdown, keeps running' ((Run countdown @()).rows[0].full_at -gt 0) $true
+    Check 'countdown, stopped' "$((Press).rows[0].full_at)" ''
+    'x', '25' | powershell -NoProfile -ExecutionPolicy Bypass -File "$box\countdown.ps1" -Edit | Out-Null
+    Check 'countdown, other minutes' (Press).rows[0].max 1500
     Check 'the example works' (Run mygame @()).rows.Count 2
 } finally { Remove-Item $box -Recurse -Force }
 if ($failed) { "$failed failed"; exit 1 } else { 'all passed' }
