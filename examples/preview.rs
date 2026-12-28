@@ -2,6 +2,7 @@
 //! second argument it also writes `assets/icon.ico`.
 
 use itana::config::{Mode, Side};
+use itana::games::{Game, Row};
 use itana::quota::{Meter, Problem, ServiceState};
 use itana::render::{self, Fonts, OrbFrame, Page, PanelView, Rows};
 use itana::stats::{GpuUse, Sample, Sampler};
@@ -49,8 +50,9 @@ fn main() {
     let mut gauges = Vec::new();
     for i in 0..60 {
         let t = i as f32;
-        let gpu = |name: &str, load, used, total| GpuUse {
+        let gpu = |maker, name: &str, load, used, total| GpuUse {
             name: name.into(),
+            maker,
             load,
             memory_used: used * gb / 10,
             memory_total: total * gb,
@@ -60,8 +62,8 @@ fn main() {
             ram_used: (60 + i) * gb / 10,
             ram_total: 160 * gb / 10,
             gpus: vec![
-                gpu("Example Graphics Card", if i > 30 { 97.0 } else { 0.0 }, 23, 8),
-                gpu("Example Built-in Graphics", 12.0 + 6.0 * (t * 0.7).sin(), 0, 0),
+                gpu("NVIDIA", "Example Graphics Card", if i > 30 { 97.0 } else { 0.0 }, 23, 8),
+                gpu("Intel", "Example Built-in Graphics", 12.0 + 6.0 * (t * 0.7).sin(), 0, 0),
             ],
         };
         render::record(&mut gauges, &sample, "Example 12-core Processor");
@@ -72,12 +74,45 @@ fn main() {
     quotas[1].apply(Ok(vec![limit("5-hour", 12.0), limit("Weekly", 91.0)]), 999_900);
     let mut signed_out = quotas.clone();
     signed_out[1].apply(Err(Problem::SignedOut), 0);
+    let row = |label: &str, now, max, full_at: Option<i64>| Row {
+        label: label.into(),
+        now,
+        max,
+        energy: full_at.is_some(),
+        full_at,
+    };
+    let game = |name: &str, color, rows| Game {
+        name: name.into(),
+        color: Some(color),
+        rows,
+        read_at: Some(999_870),
+        ..Game::default()
+    };
+    let games = [
+        game(
+            "Example Quest",
+            [0.36, 0.72, 0.96],
+            vec![row("Energy", 124.0, 200.0, Some(1_036_000)), row("Daily quests", 4.0, 4.0, None)],
+        ),
+        game(
+            "Example Racer",
+            [0.72, 0.55, 0.98],
+            vec![row("Fuel", 288.0, 300.0, Some(1_004_000)), row("Daily quests", 2.0, 5.0, None)],
+        ),
+        Game {
+            login: true,
+            problem: Some("Not connected".into()),
+            rows: vec![],
+            ..game("Example Cards", [0.96, 0.8, 0.3], vec![])
+        },
+    ];
     for (name, page, quotas) in [
         ("panel", Page::Usage, &quotas),
         ("panel-signed-out", Page::Usage, &signed_out),
+        ("games", Page::Games, &quotas),
         ("settings", Page::Settings, &quotas),
     ] {
-        let (w, h) = render::panel_size(page, Rows::of(&gauges, quotas));
+        let (w, h) = render::panel_size(page, Rows::of(&gauges, quotas, &games));
         let mut pixmap = Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
         let view = PanelView {
             page,
@@ -94,6 +129,8 @@ fn main() {
             close_after: 2,
             quotas,
             refreshing: false,
+            games: &games,
+            refreshing_games: false,
             now: 1_000_000,
             mouse: Some((100.0, 385.0)),
         };

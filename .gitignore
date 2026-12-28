@@ -2,3 +2,7 @@
 /preview
 *.exe
 *.ini
+/games/logins
+# Your own games. Copy them from games/examples; to share one, add it there.
+/games/*.ps1
+!/games/_*.ps1

@@ -31,4 +31,7 @@ fn check() {
             Err(problem) => println!("{}: {} ({problem:?})", service.name(), problem.message(service)),
         }
     }
+    for module in itana::games::folder().iter().flat_map(|folder| itana::games::modules(folder)) {
+        println!("{}: {:?}", module.display(), itana::games::read(&module));
+    }
 }

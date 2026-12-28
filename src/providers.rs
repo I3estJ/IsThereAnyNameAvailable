@@ -55,6 +55,11 @@ fn read_claude(program: &Path, settings: &Settings) -> Result<Vec<Meter>, Proble
     if let Some(dir) = &settings.claude_config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
     }
+    parse_claude(&output_of(command, TIMEOUT)?)
+}
+
+/// Everything a program prints. It is stopped if it takes too long.
+pub(crate) fn output_of(command: Command, timeout: Duration) -> Result<String, Problem> {
     let mut child = Running::start(command)?;
     let mut stdout = child.stdout()?;
     let (sender, receiver) = mpsc::channel();
@@ -63,9 +68,8 @@ fn read_claude(program: &Path, settings: &Settings) -> Result<Vec<Meter>, Proble
         let _ = stdout.read_to_end(&mut output);
         let _ = sender.send(output);
     });
-    let output =
-        receiver.recv_timeout(TIMEOUT).map_err(|_| Problem::Unavailable("Claude Code took too long".into()))?;
-    parse_claude(&String::from_utf8_lossy(&output))
+    let output = receiver.recv_timeout(timeout).map_err(|_| Problem::Unavailable("took too long".into()))?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 fn read_codex(program: &Path) -> Result<Vec<Meter>, Problem> {
@@ -106,7 +110,7 @@ fn read_codex(program: &Path) -> Result<Vec<Meter>, Problem> {
     parse_codex(&wait_for(2)?)
 }
 
-fn quiet_command(program: &Path) -> Command {
+pub(crate) fn quiet_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     // An empty folder of our own, so no project's settings are picked up.
     let work = std::env::temp_dir().join("itana");

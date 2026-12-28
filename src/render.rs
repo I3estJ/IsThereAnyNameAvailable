@@ -1,6 +1,7 @@
 //! Draws the orb, the panel and the tray icon into plain pixel buffers.
 
 use crate::config::{Mode, Side};
+use crate::games::{Game, MAX_GAMES};
 use crate::quota::{ago, until, Service, ServiceState};
 use crate::stats::Sample;
 use tiny_skia::{
@@ -101,7 +102,7 @@ pub fn record(gauges: &mut Vec<Gauge>, sample: &Sample, cpu_name: &str) {
             }
             _ => {
                 let gpu = &sample.gpus[index - 2];
-                let title = if index == 2 { "GPU".into() } else { format!("GPU {}", index - 1) };
+                let title = if gpu.maker.is_empty() { "GPU".into() } else { format!("GPU ({})", gpu.maker) };
                 let own = gpu.memory_total > 0;
                 let amount = if own { of(gpu.memory_used, gpu.memory_total) } else { String::new() };
                 (title, GPU, gpu.load, gpu.name.clone(), amount)
@@ -466,6 +467,7 @@ fn premultiplied(color: Rgb, alpha: f32) -> PremultipliedColorU8 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Usage,
+    Games,
     Settings,
 }
 
@@ -479,6 +481,12 @@ pub enum Action {
     SetSide(Side),
     ToggleAutostart,
     RefreshQuota,
+    OpenGames,
+    RefreshGames,
+    /// Asks for the login of the game in this place.
+    SignIn(usize),
+    /// Lets the user type the numbers of the game in this place.
+    Edit(usize),
     /// To the next lower or higher choice.
     Less(Choice),
     More(Choice),
@@ -493,22 +501,57 @@ pub enum Choice {
     CloseAfter,
 }
 
-/// How much the usage page has to show, which decides its height.
-#[derive(Clone, Copy, Debug)]
+/// The same for one game, with the buttons it needs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GameRows {
+    pub bars: usize,
+    pub login: bool,
+    pub edit: bool,
+}
+
+/// How much the pages have to show, which decides their height.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Rows {
     pub gauges: usize,
     /// Limits per service. A service without any still needs a line for a message.
     pub limits: [usize; 2],
+    pub games: [GameRows; MAX_GAMES],
+    pub game_count: usize,
 }
 
 impl Rows {
-    pub fn of(gauges: &[Gauge], quotas: &[ServiceState; 2]) -> Rows {
-        Rows { gauges: gauges.len(), limits: std::array::from_fn(|i| quotas[i].meters.len()) }
+    pub fn of(gauges: &[Gauge], quotas: &[ServiceState; 2], games: &[Game]) -> Rows {
+        Rows {
+            gauges: gauges.len(),
+            limits: std::array::from_fn(|i| quotas[i].meters.len()),
+            games: std::array::from_fn(|i| {
+                games.get(i).map_or(GameRows::default(), |game| GameRows {
+                    bars: game.rows.len(),
+                    login: game.login,
+                    edit: game.edit,
+                })
+            }),
+            game_count: games.len().min(MAX_GAMES),
+        }
+    }
+
+    fn game_height(self, index: usize) -> f32 {
+        block_height(self.games[index].bars)
+    }
+
+    /// Where a game starts on its page.
+    fn game_top(self, index: usize) -> f32 {
+        PANEL_MARGIN + GAMES_TOP + (0..index).map(|i| self.game_height(i) + GAP).sum::<f32>()
     }
 
     fn service_height(self, index: usize) -> f32 {
-        HEADER + if self.limits[index] == 0 { 22.0 } else { self.limits[index] as f32 * LIMIT }
+        block_height(self.limits[index])
     }
+}
+
+/// A name with its bars, or with one line for a message.
+fn block_height(bars: usize) -> f32 {
+    HEADER + if bars == 0 { 22.0 } else { bars as f32 * LIMIT }
 }
 
 pub struct PanelView<'a> {
@@ -531,6 +574,8 @@ pub struct PanelView<'a> {
     pub close_after: u32,
     pub quotas: &'a [ServiceState; 2],
     pub refreshing: bool,
+    pub games: &'a [Game],
+    pub refreshing_games: bool,
     pub now: i64,
     /// Mouse position inside the panel window, unscaled.
     pub mouse: Option<(f32, f32)>,
@@ -542,6 +587,7 @@ pub fn panel_size(page: Page, rows: Rows) -> (f32, f32) {
         Page::Usage => {
             PAD + rows.gauges as f32 * ROW + rows.service_height(0) + GAP + rows.service_height(1) + GAP + FOOTER
         }
+        Page::Games => rows.game_top(rows.game_count) - PANEL_MARGIN + FOOTER,
         Page::Settings => SETTINGS_HEIGHT,
     };
     (PANEL_WIDTH + 2.0 * PANEL_MARGIN, height + 2.0 * PANEL_MARGIN)
@@ -549,6 +595,9 @@ pub fn panel_size(page: Page, rows: Rows) -> (f32, f32) {
 
 /// Left, top, width and height.
 type Area = (f32, f32, f32, f32);
+
+/// Where the first game starts, below the title.
+const GAMES_TOP: f32 = 56.0;
 
 // Rows of the settings page, measured from the top of the card.
 const MODE_TOP: f32 = 72.0;
@@ -574,11 +623,32 @@ pub fn targets(page: Page, rows: Rows) -> Vec<(Action, Area)> {
     match page {
         Page::Usage => {
             let top = height - y - 34.0;
-            vec![
+            let mut all = vec![
                 (Action::Hide, (right + 10.0 - 28.0, top, 28.0, 28.0)),
                 (Action::RefreshQuota, (right + 10.0 - 60.0, top, 30.0, 28.0)),
                 (Action::OpenSettings, (right + 10.0 - 92.0, top, 30.0, 28.0)),
-            ]
+            ];
+            if rows.game_count > 0 {
+                all.push((Action::OpenGames, (right + 10.0 - 124.0, top, 30.0, 28.0)));
+            }
+            all
+        }
+        Page::Games => {
+            let mut all = vec![
+                (Action::Hide, (right + 10.0 - 28.0, y + 10.0, 28.0, 28.0)),
+                (Action::Back, (left - 8.0, y + 12.0, 28.0, 28.0)),
+                (Action::RefreshGames, (right + 10.0 - 30.0, height - y - 34.0, 30.0, 28.0)),
+            ];
+            for (index, game) in rows.games[..rows.game_count].iter().enumerate() {
+                let top = rows.game_top(index);
+                if game.login && game.bars == 0 {
+                    all.push((Action::SignIn(index), (left - 8.0, top + HEADER - 4.0, 200.0, 24.0)));
+                }
+                if game.edit {
+                    all.push((Action::Edit(index), (right - 32.0, top - 4.0, 40.0, 22.0)));
+                }
+            }
+            all
         }
         Page::Settings => {
             let half = (right - left) / 2.0;
@@ -619,8 +689,8 @@ pub fn panel(pixmap: &mut Pixmap, fonts: &Fonts, view: &PanelView, scale: f32) {
         page(&mut canvas, view);
     } else if let Some(mut layer) = Pixmap::new(size.0, size.1) {
         page(&mut Canvas { pixmap: &mut layer, fonts, view: canvas.view }, view);
-        // Settings come in from the right, and the usage page returns from the left.
-        let from = if view.page == Page::Settings { 14.0 } else { -14.0 };
+        // Other pages come in from the right, and the usage page returns from the left.
+        let from = if view.page == Page::Usage { -14.0 } else { 14.0 };
         let shift = Transform::from_translate((1.0 - view.page_shown) * from * scale, 0.0);
         let opacity = tiny_skia::PixmapPaint { opacity: view.page_shown, ..Default::default() };
         canvas.pixmap.draw_pixmap(0, 0, layer.as_ref(), &opacity, shift, None);
@@ -662,9 +732,10 @@ fn card(pixmap: &mut Pixmap, height: f32, scale: f32) {
 fn page(canvas: &mut Canvas, view: &PanelView) {
     match view.page {
         Page::Usage => usage_page(canvas, view),
+        Page::Games => games_page(canvas, view),
         Page::Settings => settings_page(canvas, view),
     }
-    for (action, area) in targets(view.page, Rows::of(view.gauges, view.quotas)) {
+    for (action, area) in targets(view.page, Rows::of(view.gauges, view.quotas, view.games)) {
         control(canvas, view, action, area, within(view.mouse, area));
     }
 }
@@ -674,7 +745,9 @@ fn control(canvas: &mut Canvas, view: &PanelView, action: Action, area: Area, ho
     let (left, top, width, height) = area;
     let (cx, cy) = (left + width / 2.0, top + height / 2.0);
     let ink = paint(if hot { WHITE } else { MUTED }, 1.0);
-    if hot && matches!(action, Action::Hide | Action::OpenSettings | Action::RefreshQuota | Action::Back | Action::Quit)
+    if hot
+        && !matches!(action, Action::SetMode(_) | Action::SetSide(_) | Action::Less(_) | Action::More(_))
+        && action != Action::ToggleAutostart
     {
         canvas.fill(rounded(left, top, width, height, 8.0), &paint(WHITE, 0.09));
     }
@@ -689,7 +762,20 @@ fn control(canvas: &mut Canvas, view: &PanelView, action: Action, area: Area, ho
                 canvas.fill(dot(cx + knob, cy + y, 2.4), &ink);
             }
         }
-        Action::RefreshQuota => {
+        Action::OpenGames => {
+            // A game pad.
+            canvas.line(rounded(cx - 7.5, cy - 4.5, 15.0, 9.5, 4.5), 1.5, &ink);
+            canvas.line(segment(cx - 5.0, cy, cx - 1.6, cy), 1.3, &ink);
+            canvas.line(segment(cx - 3.3, cy - 1.7, cx - 3.3, cy + 1.7), 1.3, &ink);
+            canvas.fill(dot(cx + 3.4, cy, 1.3), &ink);
+        }
+        Action::SignIn(_) => {
+            canvas.text("Click to sign in", Weight::Bold, 12.5, left + 8.0, cy + 4.5, Align::Left, &ink);
+        }
+        Action::Edit(_) => {
+            canvas.text("Edit", Weight::Bold, 12.0, left + width - 8.0, cy + 4.5, Align::Right, &ink);
+        }
+        Action::RefreshQuota | Action::RefreshGames => {
             let outer = canvas.view;
             canvas.view = outer.pre_translate(cx, cy);
             canvas.line(arc(5.0, 60.0, 340.0), 1.5, &ink);
@@ -793,7 +879,7 @@ fn usage_page(canvas: &mut Canvas, view: &PanelView) {
         canvas.text(amount, Weight::Regular, 11.0, right, baseline, Align::Right, &muted);
     }
 
-    let rows = Rows::of(view.gauges, view.quotas);
+    let rows = Rows::of(view.gauges, view.quotas, view.games);
     let mut top = PANEL_MARGIN + PAD + rows.gauges as f32 * ROW;
     canvas.fill(rounded(left, top - 7.0, right - left, 1.0, 0.5), &paint(WHITE, 0.10));
     top += GAP - 4.0;
@@ -805,6 +891,8 @@ fn usage_page(canvas: &mut Canvas, view: &PanelView) {
     let baseline = panel_size(Page::Usage, rows).1 - PANEL_MARGIN - 15.5;
     let footer = match view.quotas.iter().filter_map(|state| state.updated_at).min() {
         _ if view.refreshing => "Updating quota...".into(),
+        // The games button takes some of the room.
+        Some(at) if rows.game_count > 0 => format!("Updated {}", ago(at, view.now)),
         Some(at) => format!("Quota updated {}", ago(at, view.now)),
         None => "No quota reading yet".into(),
     };
@@ -828,7 +916,7 @@ fn quota(canvas: &mut Canvas, view: &PanelView, service: Service, mut top: f32) 
     }
     for limit in &state.meters {
         // The reset time stays out of the way until the mouse is on the row.
-        let hovered = within(view.mouse, (PANEL_MARGIN, top, PANEL_WIDTH, LIMIT));
+        let hovered = on_row(view, top);
         let label = match limit.resets_at {
             Some(at) if hovered && at > view.now => format!("{}, resets in {}", limit.label, until(at, view.now)),
             _ => limit.label.clone(),
@@ -841,14 +929,77 @@ fn quota(canvas: &mut Canvas, view: &PanelView, service: Service, mut top: f32) 
         let percent = format!("{:.0}%", limit.left);
         canvas.text(&percent, Weight::Bold, 13.5, right - suffix, top + 12.0, Align::Right, &number);
 
-        canvas.fill(rounded(left, top + 19.0, right - left, 6.0, 3.0), &paint(WHITE, 0.10));
-        let filled = (right - left) * limit.left / 100.0;
-        if filled > 0.5 {
-            let color = if low { RED } else { service_color(service) };
-            canvas.fill(rounded(left, top + 19.0, filled.max(6.0), 6.0, 3.0), &paint(color, 1.0));
-        }
+        bar(canvas, top + 19.0, limit.left / 100.0, if low { RED } else { service_color(service) });
         top += LIMIT;
     }
+}
+
+fn on_row(view: &PanelView, top: f32) -> bool {
+    within(view.mouse, (PANEL_MARGIN, top, PANEL_WIDTH, LIMIT))
+}
+
+/// A bar across the panel, filled from 0 to 1.
+fn bar(canvas: &mut Canvas, top: f32, part: f32, color: Rgb) {
+    let (left, width) = (PANEL_MARGIN + PAD, PANEL_WIDTH - 2.0 * PAD);
+    canvas.fill(rounded(left, top, width, 6.0, 3.0), &paint(WHITE, 0.10));
+    let filled = width * part.clamp(0.0, 1.0);
+    if filled > 0.5 {
+        canvas.fill(rounded(left, top, filled.max(6.0), 6.0, 3.0), &paint(color, 1.0));
+    }
+}
+
+fn games_page(canvas: &mut Canvas, view: &PanelView) {
+    let (left, right) = (PANEL_MARGIN + PAD, PANEL_MARGIN + PANEL_WIDTH - PAD);
+    let (white, muted) = (paint(WHITE, 1.0), paint(MUTED, 1.0));
+    canvas.text("Games", Weight::Bold, 14.0, left + 24.0, PANEL_MARGIN + 31.0, Align::Left, &white);
+    let rows = Rows::of(view.gauges, view.quotas, view.games);
+    for (index, game) in view.games.iter().take(rows.game_count).enumerate() {
+        let mut top = rows.game_top(index);
+        let color = game.color.unwrap_or(ON);
+        canvas.fill(dot(left + 4.0, top + 7.0, 4.0), &paint(color, 1.0));
+        canvas.text(&game.name, Weight::Bold, 14.0, left + 15.0, top + 12.0, Align::Left, &white);
+        if game.problem.is_some() && !game.rows.is_empty() {
+            canvas.text("Not up to date", Weight::Regular, 11.0, right, top + 12.0, Align::Right, &muted);
+        }
+        top += HEADER;
+        if game.rows.is_empty() && !game.login {
+            let message = game.problem.as_deref().unwrap_or("Checking...");
+            canvas.text(message, Weight::Regular, 12.5, left, top + 12.0, Align::Left, &muted);
+        }
+        for row in &game.rows {
+            let amount = row.amount(game.read_at.unwrap_or(view.now), view.now);
+            let label = match row.full_at {
+                Some(at) if on_row(view, top) && at > view.now => {
+                    format!("{}, full in {}", row.label, until(at, view.now))
+                }
+                _ => row.label.clone(),
+            };
+            canvas.text(&label, Weight::Regular, 12.5, left, top + 12.0, Align::Left, &muted);
+            let full = row.nearly_full(amount);
+            let (value, ink) = if row.done() {
+                ("Done".to_string(), ON)
+            } else {
+                (format!("{amount:.0} / {:.0}", row.max), if full { RED } else { WHITE })
+            };
+            canvas.text(&value, Weight::Bold, 13.0, right, top + 12.0, Align::Right, &paint(ink, 1.0));
+            let ink = if full {
+                RED
+            } else if row.done() {
+                ON
+            } else {
+                color
+            };
+            bar(canvas, top + 19.0, (amount / row.max) as f32, ink);
+            top += LIMIT;
+        }
+    }
+    let baseline = panel_size(Page::Games, rows).1 - PANEL_MARGIN - 15.5;
+    let footer = match view.games.iter().filter_map(|game| game.read_at).min() {
+        _ if view.refreshing_games => "Updating games...".into(),
+        Some(at) => format!("Updated {}", ago(at, view.now)),
+        None => String::new(),
+    };
+    canvas.text(&footer, Weight::Regular, 11.0, left, baseline, Align::Left, &muted);
 }
 
 /// Which limit row the mouse is on, so the panel is redrawn when that changes.
@@ -865,6 +1016,17 @@ pub fn limit_at(rows: Rows, (x, y): (f32, f32)) -> Option<usize> {
         top += rows.service_height(service) + GAP;
     }
     None
+}
+
+/// The same for the rows of the games page.
+pub fn game_row_at(rows: Rows, (x, y): (f32, f32)) -> Option<usize> {
+    if !(PANEL_MARGIN..PANEL_MARGIN + PANEL_WIDTH).contains(&x) {
+        return None;
+    }
+    (0..rows.game_count).find_map(|game| {
+        let row = ((y - rows.game_top(game) - HEADER) / LIMIT).floor();
+        (row >= 0.0 && (row as usize) < rows.games[game].bars).then_some(game * 100 + row as usize)
+    })
 }
 
 /// A filled line from 0 to 100 percent, with the newest reading at the right.
@@ -925,8 +1087,10 @@ mod tests {
 
     #[test]
     fn controls_stay_on_the_card_and_do_not_overlap() {
-        for (page, rows) in [(Page::Usage, 2), (Page::Usage, 4), (Page::Settings, 4)]
-            .map(|(p, gauges)| (p, Rows { gauges, limits: [3, 0] }))
+        let mut games = [GameRows { bars: 0, login: true, edit: true }; MAX_GAMES];
+        games[1] = GameRows { bars: 3, login: false, edit: true };
+        for (page, rows) in [(Page::Usage, 2), (Page::Usage, 4), (Page::Games, 2), (Page::Settings, 4)]
+            .map(|(p, gauges)| (p, Rows { gauges, limits: [3, 0], games, game_count: gauges }))
         {
             let (width, height) = panel_size(page, rows);
             let all = targets(page, rows);
@@ -944,7 +1108,7 @@ mod tests {
 
     #[test]
     fn limit_rows_are_found_where_they_are_drawn() {
-        let rows = Rows { gauges: 3, limits: [2, 0] };
+        let rows = Rows { gauges: 3, limits: [2, 0], ..Rows::default() };
         let first = PANEL_MARGIN + PAD + 3.0 * ROW + GAP - 4.0 + HEADER;
         let at = |y| limit_at(rows, (100.0, y));
         let found = [at(first - 1.0), at(first + 1.0), at(first + LIMIT + 1.0), at(first + 2.0 * LIMIT + 40.0)];

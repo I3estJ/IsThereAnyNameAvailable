@@ -13,6 +13,8 @@ use windows_sys::Win32::System::Threading::GetSystemTimes;
 #[derive(Clone, Debug, Default)]
 pub struct GpuUse {
     pub name: String,
+    /// Who made the chip. Empty if its name doesn't tell.
+    pub maker: &'static str,
     /// Percent use of the busiest engine, which is what Task Manager shows.
     pub load: f32,
     /// Bytes of the card's own memory. The total is 0 for graphics that share the RAM.
@@ -129,6 +131,13 @@ fn tidy(text: &[u16]) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The maker as a short title, from a graphics driver's full product name.
+fn maker(text: &[u16]) -> &'static str {
+    let name = String::from_utf16_lossy(text);
+    let known = [("NVIDIA", "NVIDIA"), ("Intel", "Intel"), ("AMD", "AMD"), ("Radeon", "AMD"), ("Qualcomm", "Qualcomm")];
+    known.into_iter().find(|(word, _)| name.contains(word)).map_or("", |(_, maker)| maker)
+}
+
 fn ask(luid: LUID, kind: i32, index: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
     unsafe {
         let mut query: D3DKMT_QUERYSTATISTICS = zeroed();
@@ -142,11 +151,11 @@ fn ask(luid: LUID, kind: i32, index: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESUL
 }
 
 impl Gpu {
-    fn new(luid: LUID, name: String) -> Option<Gpu> {
+    fn new(luid: LUID, name: String, maker: &'static str) -> Option<Gpu> {
         let adapter = unsafe { ask(luid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.AdapterInformation };
         let mut gpu = Gpu {
             luid,
-            info: GpuUse { name, ..GpuUse::default() },
+            info: GpuUse { name, maker, ..GpuUse::default() },
             engines: vec![0; adapter.NodeCount.min(256) as usize],
             read_at: Instant::now(),
             segments: Vec::new(),
@@ -211,8 +220,12 @@ fn find_gpus() -> Vec<Gpu> {
             if !typed || flags & 0b101 != 0b001 {
                 continue;
             }
-            let name = if named { tidy(&driver.DriverDescription) } else { String::new() };
-            found.extend(Gpu::new(adapter.AdapterLuid, name));
+            let (name, maker) = if named {
+                (tidy(&driver.DriverDescription), maker(&driver.DriverDescription))
+            } else {
+                (String::new(), "")
+            };
+            found.extend(Gpu::new(adapter.AdapterLuid, name, maker));
         }
     }
     found.sort_by_key(|gpu| std::cmp::Reverse(gpu.info.memory_total));
@@ -249,5 +262,14 @@ mod tests {
     fn names_lose_their_noise() {
         let wide: Vec<u16> = "Example(R) Core(TM) 5 CPU\0junk".encode_utf16().collect();
         assert_eq!(tidy(&wide), "Example Core 5");
+    }
+
+    #[test]
+    fn makers_are_read_from_product_names() {
+        let of = |name: &str| maker(&name.encode_utf16().collect::<Vec<u16>>());
+        assert_eq!(of("NVIDIA GeForce RTX 4060 Laptop GPU"), "NVIDIA");
+        assert_eq!(of("Intel(R) UHD Graphics"), "Intel");
+        assert_eq!(of("Radeon RX 7600"), "AMD");
+        assert_eq!(of("Some Display"), "");
     }
 }

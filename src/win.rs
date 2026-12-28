@@ -2,6 +2,7 @@
 //! read on threads of their own, because the programs that know them take seconds.
 
 use itana::config::{Mode, Settings, Side, ALERTS, CLOSE_AFTER, INTERVALS, QUOTA_MINUTES};
+use itana::games::{self, Game};
 use itana::gesture::EdgeSwipe;
 use itana::providers;
 use itana::quota::{self, Problem, Service, ServiceState};
@@ -33,6 +34,10 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SUMMON: u32 = WM_APP + 2;
 
 const WM_QUOTA: u32 = WM_APP + 3;
+const WM_GAMES: u32 = WM_APP + 4;
+
+/// Time between readings of the games. Energy is counted on in between.
+const GAMES_EVERY: Duration = Duration::from_secs(15 * 60);
 
 const FRAME: usize = 1;
 const SAMPLE: usize = 2;
@@ -62,6 +67,13 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 struct Reading {
     service: Service,
     result: Result<Vec<quota::Meter>, Problem>,
+}
+
+enum GameNews {
+    /// The modules that are there now. Their answers follow.
+    Found(Vec<std::path::PathBuf>),
+    Answer(std::path::PathBuf, games::Answer),
+    Finished,
 }
 
 struct Drag {
@@ -97,6 +109,13 @@ struct App {
     refresh: [Sender<()>; 2],
     refreshing: [bool; 2],
     refresh_asked: Instant,
+
+    games: Vec<Game>,
+    game_news: Receiver<GameNews>,
+    refresh_games: Sender<()>,
+    refreshing_games: bool,
+    games_asked: Instant,
+
     /// The time between quota readings was changed and still has to take effect.
     quota_minutes_changed: bool,
 
@@ -230,6 +249,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             _ => Some(()),
         },
         WM_QUOTA => with_app(App::take_quotas),
+        WM_GAMES => with_app(App::take_games),
         WM_SUMMON => with_app(|app| app.open_wherever(Page::Usage)),
         WM_DISPLAYCHANGE => with_app(App::keep_on_screen),
         WM_DESTROY => {
@@ -280,6 +300,34 @@ fn watch(service: Service, orb: isize, out: Sender<Reading>, wake: Receiver<()>)
     }
 }
 
+/// Runs the game modules forever, one at a time, on a thread of their own.
+fn watch_games(orb: isize, out: Sender<GameNews>, wake: Receiver<()>) {
+    let tell = |news| {
+        let sent = out.send(news).is_ok();
+        unsafe { PostMessageW(orb as HWND, WM_GAMES, 0, 0) };
+        sent
+    };
+    let mut failures = 0u32;
+    loop {
+        let modules = games::folder().map(|folder| games::modules(&folder)).unwrap_or_default();
+        let _ = tell(GameNews::Found(modules.clone()));
+        let mut failed = false;
+        for module in modules {
+            let answer = games::read(&module);
+            failed |= answer.problem.is_some();
+            let _ = tell(GameNews::Answer(module, answer));
+        }
+        if !tell(GameNews::Finished) {
+            return;
+        }
+        failures = if failed { failures + 1 } else { 0 };
+        if let Err(RecvTimeoutError::Disconnected) = wake.recv_timeout(GAMES_EVERY * failures.clamp(1, 4)) {
+            return;
+        }
+        while wake.try_recv().is_ok() {}
+    }
+}
+
 impl App {
     fn new(orb: HWND, panel: HWND) -> App {
         let now = Instant::now();
@@ -292,6 +340,9 @@ impl App {
             std::thread::spawn(move || watch(service, handle, out, wake));
             sender
         });
+        let (refresh_games, wake) = channel();
+        let (out, game_news) = channel();
+        std::thread::spawn(move || watch_games(handle, out, wake));
         App {
             orb,
             panel,
@@ -307,6 +358,11 @@ impl App {
             refresh,
             refreshing: [true; 2],
             refresh_asked: now,
+            games: Vec::new(),
+            game_news,
+            refresh_games,
+            refreshing_games: true,
+            games_asked: now,
             quota_minutes_changed: false,
             last_tick: now,
             pace: 0,
@@ -412,6 +468,63 @@ impl App {
         self.panel_dirty = true;
     }
 
+    fn take_games(&mut self) {
+        while let Ok(news) = self.game_news.try_recv() {
+            match news {
+                GameNews::Found(files) => {
+                    let mut old = std::mem::take(&mut self.games);
+                    self.games = files
+                        .into_iter()
+                        .map(|file| match old.iter().position(|game| game.file == file) {
+                            Some(index) => old.swap_remove(index),
+                            None => Game::new(file),
+                        })
+                        .collect();
+                    if self.games.is_empty() && self.page == Page::Games {
+                        self.show_page(Page::Usage);
+                    }
+                }
+                GameNews::Answer(file, answer) => {
+                    let Some(game) = self.games.iter_mut().find(|game| game.file == file) else { continue };
+                    game.apply(answer, quota::now());
+                    let known = self.settings.alerted.clone();
+                    let fresh =
+                        if game.problem.is_none() { game.new_alerts(&mut self.settings.alerted) } else { Vec::new() };
+                    let title = format!("{} energy is almost full", game.name);
+                    if known != self.settings.alerted {
+                        self.settings.save();
+                    }
+                    if !fresh.is_empty() {
+                        self.update_tray(NIM_MODIFY, Some((&title, &fresh.join("\n"))));
+                    }
+                }
+                GameNews::Finished => self.refreshing_games = false,
+            }
+        }
+        self.panel_dirty = true;
+        self.set_pace(LIVELY);
+    }
+
+    /// Shows what the user typed as soon as that window closes.
+    fn read_games_after(&self, window: Option<std::process::Child>) {
+        let refresh = self.refresh_games.clone();
+        if let Some(mut window) = window {
+            std::thread::spawn(move || {
+                let _ = window.wait();
+                let _ = refresh.send(());
+            });
+        }
+    }
+
+    fn ask_games(&mut self, at_most_every: Duration) {
+        if !self.refreshing_games && self.games_asked.elapsed() >= at_most_every {
+            self.games_asked = Instant::now();
+            self.refreshing_games = true;
+            let _ = self.refresh_games.send(());
+            self.panel_dirty = true;
+        }
+    }
+
     fn ask_refresh(&mut self, at_most_every: Duration) {
         if self.refresh_asked.elapsed() < at_most_every {
             return;
@@ -432,7 +545,7 @@ impl App {
     }
 
     fn rows(&self) -> Rows {
-        Rows::of(&self.gauges, &self.quotas)
+        Rows::of(&self.gauges, &self.quotas, &self.games)
     }
 
     // ------------------------------------------------------------ frames
@@ -502,7 +615,11 @@ impl App {
         }
         if self.panel_shown > 0.0 {
             let (local, rows) = (self.local(mouse), self.rows());
-            let limit = if self.page == Page::Usage { render::limit_at(rows, local) } else { None };
+            let limit = match self.page {
+                Page::Usage => render::limit_at(rows, local),
+                Page::Games => render::game_row_at(rows, local),
+                Page::Settings => None,
+            };
             let hovered = (render::action_at(self.page, rows, local), limit);
             if busy || opening || self.panel_dirty || hovered != self.hovered {
                 self.hovered = hovered;
@@ -572,6 +689,10 @@ impl App {
         self.visited = false;
         self.autostart = autostart_enabled();
         self.ask_refresh(Duration::from_secs(60));
+        if self.games.is_empty() {
+            // Only looks into the folder, in case the first game was just added.
+            self.ask_games(Duration::from_secs(2));
+        }
         self.panel_dirty = true;
         self.in_use = unsafe { GetForegroundWindow() };
         // Forget the click that opened the panel, so it doesn't count as one outside it.
@@ -690,6 +811,8 @@ impl App {
             close_after: self.settings.close_after,
             quotas: &self.quotas,
             refreshing: self.refreshing.contains(&true),
+            games: &self.games,
+            refreshing_games: self.refreshing_games,
             now: quota::now(),
             mouse,
         };
@@ -844,6 +967,21 @@ impl App {
                 self.autostart = autostart_enabled();
             }
             Action::RefreshQuota => self.ask_refresh(Duration::from_secs(10)),
+            Action::OpenGames => {
+                // Someone who has just signed in wants to see the result.
+                let signed_out = self.games.iter().any(|game| game.login);
+                self.ask_games(if signed_out { Duration::from_secs(10) } else { Duration::from_secs(5 * 60) });
+                self.show_page(Page::Games);
+            }
+            Action::RefreshGames => self.ask_games(Duration::from_secs(60)),
+            Action::SignIn(index) => {
+                let window = self.games.get(index).and_then(|game| games::sign_in(&game.file));
+                self.read_games_after(window);
+            }
+            Action::Edit(index) => {
+                let window = self.games.get(index).and_then(|game| games::edit(&game.file));
+                self.read_games_after(window);
+            }
             Action::Less(choice) => self.step(choice, false),
             Action::More(choice) => self.step(choice, true),
             Action::Quit => unsafe { PostQuitMessage(0) },

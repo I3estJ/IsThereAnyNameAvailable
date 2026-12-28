@@ -48,7 +48,25 @@ The finished program is `target\release\itana.exe`. It is a single file with not
   - **Update** times, and the percentage at which a quota alert appears.
   - **Close after leaving:** how long the panel stays once the mouse has left it, when it came out of a screen edge. A click anywhere else closes it at once.
 
+- **Games:** see below. The game pad button is there only if you have game modules.
+
 Use of 90% or more turns red, and so does a quota at the alert level. The orb hides while a full-screen app is in front. On battery the liquid stands still to save power.
+
+## Your games
+
+ITANA can also show the energy and daily quests of your games. Each game is a small script in the [`games`](games/README.md) folder.
+
+1. Copy the `games` folder next to `itana.exe`.
+2. Copy the games you play from `games\examples` into `games`.
+3. Open the box and click the game pad button.
+
+The examples are Genshin Impact, Honkai: Star Rail and Arknights: Endfield, which ask you to sign in, and Uma Musume, which is a timer: you type your numbers and it counts them up.
+
+![The games page with sample games](docs/games.png)
+
+To add your own game, copy an example and change it, or let an AI do it, without touching the Rust code. The [guide](games/README.md) explains how.
+
+**Read this first:** the modules that sign in are unofficial. They use your login for the game's website, which may be against its rules, so there is a risk to your account.
 
 ## Where the numbers come from
 
@@ -66,7 +84,8 @@ Asking sends no prompt to a model, so it uses no quota. If either program change
 ## Privacy
 
 - The widget makes no network connections of its own. Claude Code and Codex contact their own services, as they always do.
-- It never reads, stores or sends your logins, and it collects nothing.
+- It never reads, stores or sends your Claude or ChatGPT login, and it collects nothing.
+- Game modules are the exception, and only if you sign in to one. They save that login on your PC, encrypted by Windows for your user, and send it only to the game's own website.
 - Its settings stay in `itana.ini`, next to the program. *Start with Windows* adds one entry to your user's startup list.
 
 ## If something doesn't work
@@ -89,7 +108,7 @@ To check the readings without the widget, run `itana.exe --check > out.txt` in C
 
 ## Remove it
 
-Turn off *Start with Windows*, choose *Quit ITANA*, then delete the program and `itana.ini`.
+Turn off *Start with Windows*, choose *Quit ITANA*, then delete the program, `itana.ini` and the `games` folder, which also holds any saved game logins.
 
 ## Work on the code
 
@@ -98,10 +117,10 @@ cargo test
 cargo run --example preview
 ```
 
-The second command draws the interface with sample data into the `preview` folder. `src/win.rs` holds the windows, `src/render.rs` the drawing, `src/stats.rs` the PC readings, and `src/providers.rs` and `src/quota.rs` the quotas.
+The second command draws the interface with sample data into the `preview` folder. `src/win.rs` holds the windows, `src/render.rs` the drawing, `src/stats.rs` the PC readings, and `src/providers.rs` and `src/quota.rs` the quotas, and `src/games.rs` runs the game modules. `tests\games.ps1` tests the modules.
 
 ## License
 
 [MIT](LICENSE)
 
-This is an unofficial project. It is not made or endorsed by Anthropic or OpenAI.
+This is an unofficial project. It is not made or endorsed by Anthropic, OpenAI or any game company.
