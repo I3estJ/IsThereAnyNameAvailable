@@ -1,0 +1,104 @@
+# Usage Orb
+
+A small floating Windows widget, written in Rust, that shows two things at a glance:
+
+- how busy your PC is: **CPU, RAM and GPU**
+- how much of your **Claude and ChatGPT (Codex)** quota is left
+
+> **This project is vibe coded.** The code and this README were written by AI (Claude), directed by a person who uses the widget. It has automated tests and has been tried on one Windows 11 laptop. Treat it as code that no person has fully reviewed, and look it over yourself before you rely on it.
+
+It uses about 4 MB of private memory (measured on Windows 11, not counting the two programs it briefly starts to read the quotas).
+
+| Orb | Panel | Settings |
+|---|---|---|
+| ![The orb with CPU, RAM and GPU use](docs/orb.png) | ![The panel with charts and quotas](docs/panel.png) | ![The settings page](docs/settings.png) |
+
+*The pictures show sample data.*
+
+## What you need
+
+- 64-bit Windows. It was made and tested on Windows 11.
+- For the Claude quota: [Claude Code](https://code.claude.com/docs/en/overview) 2.1.273 or newer, signed in with a subscription.
+- For the ChatGPT quota: the [Codex CLI](https://github.com/openai/codex) or the desktop app that includes it, signed in.
+
+Both quotas are optional. Without them the widget still shows your PC's use and says what is missing.
+
+## Build it
+
+1. Install [Rust](https://rustup.rs). If its installer offers the Visual Studio C++ build tools, accept them.
+2. Download this repository with the green **Code** button, or clone it with git.
+3. Run this in its folder:
+
+   ```
+   cargo build --release
+   ```
+
+The finished program is `target\release\usage-orb.exe`. It is a single file with nothing to install. Put it in a folder of its own that you can write to, because it saves its settings next to itself, then double-click it. You can delete the `target` folder afterwards, which takes about 500 MB.
+
+## Use it
+
+- **Orb:** each number has its own part of the ring, and the liquid is your RAM. Hover to see the quotas, drag to move it, click to open the panel.
+- **Panel:** charts of the last 60 readings, free RAM, video memory, and what is left of each quota. Hover over a quota to see when it resets.
+- **Settings:** click the sliders icon in the panel, or right-click the orb or the tray icon.
+  - **Show as:** *Floating* keeps the orb on the desktop. *Hidden* removes it, and sliding the mouse down a screen edge brings out the panel.
+  - **Slide from:** the screen edge for *Hidden*.
+  - **Start with Windows:** off until you turn it on.
+  - **Update** times, and the percentage at which a quota alert appears.
+
+Use of 90% or more turns red, and so does a quota at the alert level. The orb hides while a full-screen app is in front. On battery the liquid stands still to save power.
+
+## Where the numbers come from
+
+**CPU, RAM and GPU** come straight from Windows, for any brand of graphics chip. GPU use is that of the busiest engine. Task Manager can show a somewhat different CPU figure, because it also counts the turbo speed.
+
+**The quotas** come from the programs you already have. Every 5 minutes, and at most once a minute when you open the panel, the widget runs these in the background:
+
+| Service | What it runs |
+|---|---|
+| Claude | `claude -p "/usage"`, then reads the usage report in the output |
+| ChatGPT | `codex app-server`, then sends it an `account/rateLimits/read` request |
+
+Asking sends no prompt to a model, so it uses no quota. If either program changes its output, that part may stop working until `src/quota.rs` is updated.
+
+## Privacy
+
+- The widget makes no network connections of its own. Claude Code and Codex contact their own services, as they always do.
+- It never reads, stores or sends your logins, and it collects nothing.
+- Its settings stay in `usage-orb.ini`, next to the program. *Start with Windows* adds one entry to your user's startup list.
+
+## If something doesn't work
+
+| Message | What to do |
+|---|---|
+| Sign in to Claude Code | Run `claude`, then type `/login` |
+| Sign in to Codex | Run `codex login` |
+| Claude Code not found, or Codex not found | Install it, or set its full path as shown below |
+| Update Claude Code, then refresh | Run `claude update` |
+
+`usage-orb.ini` has a few settings that are not on the settings page:
+
+| Setting | Meaning |
+|---|---|
+| `claude_config_dir` | The Claude Code profile folder to read, if you have more than one |
+| `claude_path`, `codex_path` | Full path of the program, if the widget can't find it |
+
+To check the readings without the widget, run `usage-orb.exe --check > out.txt` in Command Prompt.
+
+## Remove it
+
+Turn off *Start with Windows*, choose *Quit Usage Orb*, then delete the program and `usage-orb.ini`.
+
+## Work on the code
+
+```
+cargo test
+cargo run --example preview
+```
+
+The second command draws the interface with sample data into the `preview` folder. `src/win.rs` holds the windows, `src/render.rs` the drawing, `src/stats.rs` the PC readings, and `src/providers.rs` and `src/quota.rs` the quotas.
+
+## License
+
+[MIT](LICENSE)
+
+This is an unofficial project. It is not made or endorsed by Anthropic or OpenAI.
