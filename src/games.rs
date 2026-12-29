@@ -169,17 +169,49 @@ fn powershell() -> PathBuf {
 }
 
 pub fn read(module: &Path) -> Answer {
-    run(module, None)
+    run(module, &[])
 }
 
-/// Starts or stops the module's countdown. It answers with the new state.
-pub fn press(module: &Path) -> Answer {
-    run(module, Some("-Press"))
+/// Changes the module's countdown: sets its minutes, starts or stops it, or both in that
+/// order. It answers with the new state.
+pub fn change(module: &Path, minutes: Option<u32>, press: bool) -> Answer {
+    let mut arguments = Vec::new();
+    if let Some(minutes) = minutes {
+        arguments.extend(["-Set".to_string(), minutes.to_string()]);
+    }
+    if press {
+        arguments.push("-Press".into());
+    }
+    run(module, &arguments)
 }
 
-fn run(module: &Path, argument: Option<&str>) -> Answer {
+/// The longest countdown that can be typed: a day.
+const MOST_MINUTES: u32 = 1440;
+
+/// Minutes being typed in the box.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    pub file: PathBuf,
+    pub text: String,
+}
+
+impl Typing {
+    pub fn digit(&mut self, digit: u8) {
+        let text = format!("{}{digit}", self.text);
+        // A number that is too high, or a zero in front, is not taken.
+        if text.parse::<u32>().is_ok_and(|minutes| (1..=MOST_MINUTES).contains(&minutes)) {
+            self.text = text;
+        }
+    }
+
+    pub fn minutes(&self) -> Option<u32> {
+        self.text.parse().ok()
+    }
+}
+
+fn run(module: &Path, arguments: &[String]) -> Answer {
     let mut command = quiet_command(&powershell());
-    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(module).args(argument);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(module).args(arguments);
     output_of(command, TIMEOUT).map_or_else(|_| failed("Can't run this module"), |text| parse(&text))
 }
 
@@ -290,6 +322,20 @@ mod tests {
         assert_eq!((game.rows.len(), game.read_at, game.name.as_str()), (2, Some(1000), "Some Game"));
         game.apply(parse(r#"{"problem":"Not connected","login":true}"#), 1200);
         assert_eq!((game.rows.len(), game.read_at, game.login), (0, None, true));
+    }
+
+    #[test]
+    fn only_sensible_minutes_can_be_typed() {
+        let typed = |digits: &[u8]| {
+            let mut typing = Typing::default();
+            digits.iter().for_each(|digit| typing.digit(*digit));
+            typing.minutes()
+        };
+        assert_eq!([typed(&[]), typed(&[0]), typed(&[0, 4, 5])], [None, None, Some(45)]);
+        assert_eq!(
+            [typed(&[1, 4, 4, 0]), typed(&[1, 4, 4, 1]), typed(&[5, 0, 0, 0])],
+            [Some(1440), Some(144), Some(500)]
+        );
     }
 
     #[test]

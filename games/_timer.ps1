@@ -1,9 +1,11 @@
 # For games that can't be read. Start-Countdown waits for one thing, see countdown.ps1.
 # Start-Timer counts up energy that you typed, see energytimer.ps1.
 
-# ITANA runs the module with -Press for its Start and Stop button, and with -Edit in a window.
-function Start-Countdown([string]$Label, [int]$Minutes, [switch]$Press, [switch]$Edit) {
+# ITANA runs the module with -Press for its Start and Stop button, and with -Set for the
+# minutes that were typed in the box. Both together set the minutes and start.
+function Start-Countdown([string]$Label, [int]$Minutes, [switch]$Press, [int]$Set) {
     $file = "countdown_$($GameName -replace '\W', '')"
+    $now = Get-UnixTime
     $ends = 0
     $saved = Read-Secret $file
     if ($saved) {
@@ -11,26 +13,15 @@ function Start-Countdown([string]$Label, [int]$Minutes, [switch]$Press, [switch]
         $Minutes = $saved.minutes
         $ends = [long]$saved.ends
     }
-    if ($Edit) {
-        $Host.UI.RawUI.WindowTitle = "ITANA: $GameName"
-        Write-Host "`n$GameName" -ForegroundColor Cyan
-        do {
-            $text = (Read-Host "Minutes for one $($Label.ToLower()), 1 to 1440 [$Minutes]").Trim()
-            $good = $text -eq '' -or ($text -match '^\d{1,4}$' -and [int]$text -ge 1 -and [int]$text -le 1440)
-            if (-not $good) { Write-Host 'Please type a number from 1 to 1440.' -ForegroundColor Yellow }
-        } until ($good)
-        if ($text) {
-            # A new length counts from the next start.
-            $Minutes = [int]$text
-            $ends = 0
-        }
+    if ($Set -gt 0) {
+        # While it runs, only the time that is left changes.
+        if ($ends -gt $now) { $ends = $now + $Set * 60 } else { $Minutes = $Set; $ends = 0 }
     }
-    if ($Press) { $ends = if ($ends -gt (Get-UnixTime)) { 0 } else { (Get-UnixTime) + $Minutes * 60 } }
-    if ($Press -or $Edit) { Save-Secret $file (ConvertTo-Json @{ minutes = $Minutes; ends = $ends } -Compress) }
-    if ($Edit) { return }
+    if ($Press) { $ends = if ($ends -gt $now) { 0 } else { $now + $Minutes * 60 } }
+    if ($Press -or $Set -gt 0) { Save-Secret $file (ConvertTo-Json @{ minutes = $Minutes; ends = $ends } -Compress) }
     $row = [ordered]@{ label = $Label; now = 0; max = $Minutes * 60; countdown = $true }
     if ($ends) { $row.full_at = $ends }
-    Send-Answer ([ordered]@{ name = $GameName; color = $GameColor; rows = @($row); edit = $true })
+    Send-Game @($row)
 }
 
 # Counts one timer up from what was typed. Amounts above the maximum don't refill.

@@ -1,7 +1,7 @@
 //! Draws the orb, the panel and the tray icon into plain pixel buffers.
 
 use crate::config::{Mode, Side};
-use crate::games::{Game, MAX_GAMES};
+use crate::games::{Game, Typing, MAX_GAMES};
 use crate::quota::{ago, until, Service, ServiceState};
 use crate::stats::Sample;
 use tiny_skia::{
@@ -531,7 +531,7 @@ impl Rows {
                 games.get(i).map_or(GameRows::default(), |game| GameRows {
                     bars: game.rows.len(),
                     login: game.login,
-                    edit: game.edit,
+                    edit: game.edit || game.running(0).is_some(),
                     countdown: game.rows.iter().any(|row| row.countdown),
                 })
             }),
@@ -580,6 +580,8 @@ pub struct PanelView<'a> {
     pub refreshing: bool,
     pub games: &'a [Game],
     pub refreshing_games: bool,
+    /// Set while the user types the minutes of a countdown.
+    pub typing: Option<&'a Typing>,
     pub now: i64,
     /// Mouse position inside the panel window, unscaled.
     pub mouse: Option<(f32, f32)>,
@@ -785,8 +787,17 @@ fn control(canvas: &mut Canvas, view: &PanelView, action: Action, area: Area, ho
             let label = if running { "Stop" } else { "Start" };
             canvas.text(label, Weight::Bold, 12.0, cx, cy + 4.5, Align::Center, &ink);
         }
-        Action::Edit(_) => {
-            canvas.text("Edit", Weight::Bold, 12.0, left + width - 8.0, cy + 4.5, Align::Right, &ink);
+        Action::Edit(index) => {
+            let typing = view.typing.is_some_and(|typing| view.games.get(index).is_some_and(|g| g.file == typing.file));
+            canvas.text(
+                if typing { "Save" } else { "Edit" },
+                Weight::Bold,
+                12.0,
+                left + width - 8.0,
+                cy + 4.5,
+                Align::Right,
+                &ink,
+            );
         }
         Action::RefreshQuota | Action::RefreshGames => {
             let outer = canvas.view;
@@ -961,6 +972,26 @@ fn bar(canvas: &mut Canvas, top: f32, part: f32, color: Rgb) {
     }
 }
 
+/// A countdown's row with a field for its minutes.
+fn typed_minutes(canvas: &mut Canvas, row: &crate::games::Row, typing: &Typing, top: f32) {
+    let (left, right) = (PANEL_MARGIN + PAD, PANEL_MARGIN + PANEL_WIDTH - PAD);
+    let muted = paint(MUTED, 1.0);
+    canvas.text(&row.label, Weight::Regular, 12.5, left, top + 17.0, Align::Left, &muted);
+    canvas.text("min", Weight::Regular, 12.5, right, top + 17.0, Align::Right, &muted);
+    let (field, width) = (right - 82.0, 52.0);
+    canvas.fill(rounded(field - 1.0, top, width + 2.0, 25.0, 7.0), &paint(ON, 1.0));
+    canvas.fill(rounded(field, top + 1.0, width, 23.0, 6.0), &paint([0.085, 0.09, 0.122], 1.0));
+    let end = field + width - 9.0;
+    if typing.text.is_empty() {
+        // The present length, until something is typed.
+        let present = format!("{:.0}", row.max / 60.0);
+        canvas.text(&present, Weight::Bold, 13.0, end - 3.0, top + 17.0, Align::Right, &paint(WHITE, 0.35));
+    } else {
+        canvas.text(&typing.text, Weight::Bold, 13.0, end - 3.0, top + 17.0, Align::Right, &paint(WHITE, 1.0));
+    }
+    canvas.line(segment(end, top + 6.0, end, top + 19.0), 1.3, &paint(WHITE, 0.9));
+}
+
 /// Seconds as 49:59 or 1:05:00.
 fn clock(seconds: i64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -989,7 +1020,13 @@ fn games_page(canvas: &mut Canvas, view: &PanelView) {
             let message = game.problem.as_deref().unwrap_or("Checking...");
             canvas.text(message, Weight::Regular, 12.5, left, top + 12.0, Align::Left, &muted);
         }
+        let mut typing = view.typing.filter(|typing| typing.file == game.file);
         for row in &game.rows {
+            if let Some(typing) = typing.take_if(|_| row.countdown) {
+                typed_minutes(canvas, row, typing, top);
+                top += LIMIT;
+                continue;
+            }
             let amount = row.amount(game.read_at.unwrap_or(view.now), view.now);
             let label = match row.full_at {
                 Some(at) if row.energy && on_row(view, top) && at > view.now => {

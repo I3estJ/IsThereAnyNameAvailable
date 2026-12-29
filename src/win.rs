@@ -2,7 +2,7 @@
 //! read on threads of their own, because the programs that know them take seconds.
 
 use itana::config::{Mode, Settings, Side, ALERTS, CLOSE_AFTER, INTERVALS, QUOTA_MINUTES};
-use itana::games::{self, Game};
+use itana::games::{self, Game, Typing};
 use itana::gesture::EdgeSwipe;
 use itana::providers;
 use itana::quota::{self, Problem, Service, ServiceState};
@@ -17,10 +17,13 @@ use tiny_skia::Pixmap;
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
@@ -115,6 +118,7 @@ struct App {
     tell_games: Sender<GameNews>,
     refresh_games: Sender<()>,
     refreshing_games: bool,
+    typing: Option<Typing>,
     games_asked: Instant,
 
     /// The time between quota readings was changed and still has to take effect.
@@ -141,8 +145,10 @@ struct App {
     hovered: (Option<Action>, Option<usize>),
 
     panel_open: bool,
-    /// The window that was in use when the panel opened.
+    /// The window that was in use when the panel opened, or the panel once it was clicked.
     in_use: HWND,
+    /// When the user last did anything, and where the mouse was then.
+    last_input: (u32, i32, i32),
     /// 0 closed to 1 open.
     panel_shown: f32,
     anchor: Anchor,
@@ -235,7 +241,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_MOUSEMOVE => with_app(App::pointer_moved),
         WM_LBUTTONUP => with_app(|app| app.release(window)),
         WM_CAPTURECHANGED => with_app(App::capture_lost),
-        WM_KEYDOWN if wparam == VK_ESCAPE as usize => with_app(App::close_panel),
+        WM_KEYDOWN => with_app(|app| app.key(wparam as u16)),
         WM_ACTIVATE if wparam & 0xffff == WA_INACTIVE as usize => with_app(|app| {
             if window == app.panel {
                 app.close_panel();
@@ -365,6 +371,7 @@ impl App {
             tell_games,
             refresh_games,
             refreshing_games: true,
+            typing: None,
             games_asked: now,
             quota_minutes_changed: false,
             last_tick: now,
@@ -384,6 +391,7 @@ impl App {
             hovered: (None, None),
             panel_open: false,
             in_use: std::ptr::null_mut(),
+            last_input: (0, 0, 0),
             panel_shown: 0.0,
             anchor: Anchor::Button,
             page: Page::Usage,
@@ -520,14 +528,46 @@ impl App {
         }
     }
 
-    /// Presses the button of a game's countdown. Only this module runs, not every game.
-    fn start_or_stop(&self, index: usize) {
-        let Some(file) = self.games.get(index).map(|game| game.file.clone()) else {
+    fn key(&mut self, key: u16) {
+        let Some(typing) = &mut self.typing else {
+            if key == VK_ESCAPE {
+                self.close_panel();
+            }
             return;
         };
+        match key {
+            VK_0..=VK_9 => typing.digit((key - VK_0) as u8),
+            VK_NUMPAD0..=VK_NUMPAD9 => typing.digit((key - VK_NUMPAD0) as u8),
+            VK_BACK => drop(typing.text.pop()),
+            VK_RETURN => self.save_minutes(),
+            VK_ESCAPE => self.typing = None,
+            _ => return,
+        }
+        self.panel_dirty = true;
+        self.set_pace(LIVELY);
+    }
+
+    fn save_minutes(&mut self) {
+        if let Some((typing, minutes)) = self.typing.take().and_then(|t| t.minutes().map(|m| (t, m))) {
+            self.change_countdown(typing.file, Some(minutes), false);
+        }
+    }
+
+    fn start_or_stop(&mut self, index: usize) {
+        let Some(game) = self.games.get(index) else {
+            return;
+        };
+        let (file, running) = (game.file.clone(), game.running(quota::now()) == Some(true));
+        // Minutes that were typed but not saved count for the run that starts now.
+        let typed = self.typing.take().filter(|typing| typing.file == file && !running);
+        self.change_countdown(file, typed.and_then(|typing| typing.minutes()), true);
+    }
+
+    /// Only this module runs, not every game.
+    fn change_countdown(&self, file: std::path::PathBuf, minutes: Option<u32>, press: bool) {
         let (tell, orb) = (self.tell_games.clone(), self.orb as isize);
         std::thread::spawn(move || {
-            let answer = games::press(&file);
+            let answer = games::change(&file, minutes, press);
             if tell.send(GameNews::Answer(file, answer)).is_ok() {
                 unsafe { PostMessageW(orb as HWND, WM_GAMES, 0, 0) };
             }
@@ -598,7 +638,11 @@ impl App {
         let hidden_mode = self.settings.mode == Mode::Edge;
         let mouse = cursor();
         let buttons = mouse_buttons();
-        if self.panel_open && self.used_elsewhere(mouse, buttons.pressed) {
+        let input = (last_input_time(), mouse.x, mouse.y);
+        let before = std::mem::replace(&mut self.last_input, input);
+        // Input that didn't move the mouse: a button, the wheel or a key.
+        let acted = input.0 != before.0 && (input.1, input.2) == (before.1, before.2);
+        if self.panel_open && (self.used_elsewhere(mouse, buttons.pressed) || acted && self.used_admin_app(mouse)) {
             self.close_panel();
         }
         if hidden_mode {
@@ -744,7 +788,7 @@ impl App {
 
     /// Whether the user has clicked outside the panel or switched to another window. A panel
     /// that slid out has no focus to lose, so Windows doesn't tell us.
-    fn used_elsewhere(&self, mouse: POINT, pressed: bool) -> bool {
+    fn used_elsewhere(&mut self, mouse: POINT, pressed: bool) -> bool {
         unsafe {
             let under = WindowFromPoint(mouse);
             // A click on the orb closes the panel by itself.
@@ -752,11 +796,29 @@ impl App {
                 return true;
             }
             let now = GetForegroundWindow();
-            !now.is_null() && now != self.in_use && now != self.panel
+            if now == self.panel {
+                // From here on, going back to the first window is leaving the panel too.
+                self.in_use = now;
+            }
+            !now.is_null() && now != self.in_use
         }
     }
 
+    /// Whether the user has just done something in a program that runs as administrator.
+    /// Windows hides mouse buttons used there from normal programs, so `used_elsewhere` can't
+    /// see them. That there was input is all we can know.
+    fn used_admin_app(&self, mouse: POINT) -> bool {
+        let (x, y, width, height) = self.panel_place();
+        let on_panel = (x..x + width).contains(&mouse.x) && (y..y + height).contains(&mouse.y);
+        // Pushing against the edge is input without a move as well.
+        self.panel_shown == 1.0
+            && !on_panel
+            && !at_edge(self.settings.side, mouse)
+            && runs_as_admin(unsafe { GetForegroundWindow() })
+    }
+
     fn show_page(&mut self, page: Page) {
+        self.typing = None;
         if self.page != page {
             self.page = page;
             self.page_shown = 0.0;
@@ -766,6 +828,7 @@ impl App {
     }
 
     fn close_panel(&mut self) {
+        self.typing = None;
         self.panel_open = false;
         self.apply_quota_minutes();
         self.set_pace(LIVELY);
@@ -848,6 +911,7 @@ impl App {
             refreshing: self.refreshing.contains(&true),
             games: &self.games,
             refreshing_games: self.refreshing_games,
+            typing: self.typing.as_ref(),
             now: quota::now(),
             mouse,
         };
@@ -944,9 +1008,10 @@ impl App {
         if self.swipe.update(sliding, mouse.y as f32 / self.scale, time) && !self.panel_open {
             self.open_panel(Anchor::Edge(self.settings.side, mouse.x, mouse.y), Page::Usage);
         }
-        // The settings page stays until the user closes it or clicks elsewhere.
+        // The settings page, and minutes being typed, stay until the user closes the panel or
+        // clicks elsewhere.
         let side = match self.anchor {
-            Anchor::Edge(side, ..) if self.panel_open && self.page != Page::Settings => side,
+            Anchor::Edge(side, ..) if self.panel_open && self.page != Page::Settings && self.typing.is_none() => side,
             _ => {
                 self.away_since = None;
                 return;
@@ -1012,6 +1077,15 @@ impl App {
             Action::SignIn(index) => {
                 let window = self.games.get(index).and_then(|game| games::sign_in(&game.file));
                 self.read_games_after(window);
+            }
+            Action::Edit(index) if self.games.get(index).is_some_and(|game| game.running(0).is_some()) => {
+                let file = self.games[index].file.clone();
+                if self.typing.as_ref().is_some_and(|typing| typing.file == file) {
+                    self.save_minutes();
+                } else {
+                    self.typing = Some(Typing { file, text: String::new() });
+                    self.focus_panel();
+                }
             }
             Action::Edit(index) => {
                 let window = self.games.get(index).and_then(|game| games::edit(&game.file));
@@ -1162,6 +1236,40 @@ struct Buttons {
 fn mouse_buttons() -> Buttons {
     let [left, right, middle] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|key| unsafe { GetAsyncKeyState(key as i32) });
     Buttons { left_held: left < 0, pressed: left != 0 || right != 0 || middle != 0 }
+}
+
+/// In milliseconds since Windows started. Changes with every input, in any program.
+fn last_input_time() -> u32 {
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
+}
+
+fn runs_as_admin(window: HWND) -> bool {
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        if id == 0 || id == GetCurrentProcessId() {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            // Protected, as some games are.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut token = std::ptr::null_mut();
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let known = if OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0 {
+            let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+            let known = GetTokenInformation(token, TokenElevation, (&raw mut elevation).cast(), size, &mut 0) != 0;
+            CloseHandle(token);
+            known
+        } else {
+            false
+        };
+        CloseHandle(process);
+        !known || elevation.TokenIsElevated != 0
+    }
 }
 
 fn monitor_info(monitor: HMONITOR) -> MONITORINFO {

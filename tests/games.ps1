@@ -91,8 +91,13 @@ try {
     Check 'countdown, started' ([math]::Abs((Press).rows[0].full_at - (Get-UnixTime) - 3000) -lt 10) $true
     Check 'countdown, keeps running' ((Run countdown @()).rows[0].full_at -gt 0) $true
     Check 'countdown, stopped' "$((Press).rows[0].full_at)" ''
-    'x', '25' | powershell -NoProfile -ExecutionPolicy Bypass -File "$box\countdown.ps1" -Edit | Out-Null
-    Check 'countdown, other minutes' (Press).rows[0].max 1500
+    function Set-Minutes($More) { powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$box\countdown.ps1" -Set @More | ConvertFrom-Json }
+    $row = (Set-Minutes 25).rows[0]
+    Check 'countdown, other minutes' "$($row.max) $($row.full_at)" '1500 '
+    $row = (Set-Minutes 40, -Press).rows[0]
+    Check 'countdown, other minutes and start' "$($row.max) $([math]::Abs($row.full_at - (Get-UnixTime) - 2400) -lt 10)" '2400 True'
+    $row = (Set-Minutes 5).rows[0]
+    Check 'countdown, less time left while running' "$($row.max) $([math]::Abs($row.full_at - (Get-UnixTime) - 300) -lt 10)" '2400 True'
     Check 'the example works' (Run mygame @()).rows.Count 2
 } finally { Remove-Item $box -Recurse -Force }
 if ($failed) { "$failed failed"; exit 1 } else { 'all passed' }

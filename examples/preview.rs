@@ -2,7 +2,7 @@
 //! second argument it also writes `assets/icon.ico`.
 
 use itana::config::{Mode, Side};
-use itana::games::{Game, Row};
+use itana::games::{Game, Row, Typing};
 use itana::quota::{Meter, Problem, ServiceState};
 use itana::render::{self, Fonts, OrbFrame, Page, PanelView, Rows};
 use itana::stats::{GpuUse, Sample, Sampler};
@@ -101,7 +101,7 @@ fn main() {
             vec![row("Fuel", 288.0, 300.0, Some(1_004_000)), row("Daily quests", 2.0, 5.0, None)],
         ),
         Game {
-            edit: true,
+            file: "runner".into(),
             ..game(
                 "Example Runner",
                 [1.0, 0.56, 0.72],
@@ -115,10 +115,12 @@ fn main() {
             ..game("Example Cards", [0.96, 0.8, 0.3], vec![])
         },
     ];
+    let typing = Typing { file: "runner".into(), text: "45".into() };
     for (name, page, quotas) in [
         ("panel", Page::Usage, &quotas),
         ("panel-signed-out", Page::Usage, &signed_out),
         ("games", Page::Games, &quotas),
+        ("games-typing", Page::Games, &quotas),
         ("settings", Page::Settings, &quotas),
     ] {
         let (w, h) = render::panel_size(page, Rows::of(&gauges, quotas, &games));
@@ -140,6 +142,7 @@ fn main() {
             refreshing: false,
             games: &games,
             refreshing_games: false,
+            typing: (name == "games-typing").then_some(&typing),
             now: 1_000_000,
             mouse: Some((100.0, 385.0)),
         };

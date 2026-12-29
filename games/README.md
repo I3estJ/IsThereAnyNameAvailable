@@ -73,7 +73,7 @@ Neither contacts the game, so they need no login and can't affect your account.
 | `now`, `max` | The two numbers of the bar |
 | `energy` | `true` for something that refills. It turns red and notifies you at 90%. Without it the row is a task, which shows *Done* when it is full |
 | `full_at` | When the energy will be full, in Unix seconds. ITANA counts up to it between readings |
-| `countdown` | `true` for a countdown of `max` seconds, which ends at `full_at` and isn't running without it. It adds a *Start* button, which runs the module with `-Press`. The module then prints its new state |
+| `countdown` | `true` for a countdown of `max` seconds, which ends at `full_at` and isn't running without it. It adds a *Start* button, which runs the module with `-Press`, and an *Edit* button to type minutes in the box, which runs it with `-Set` and the minutes. The module then prints its new state |
 
 If something is wrong, print a `problem` instead of `rows`, up to 38 characters. Add `"login":true` to show *Click to sign in*.
 
